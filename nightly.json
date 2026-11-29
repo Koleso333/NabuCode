@@ -1,11 +1,11 @@
 {
-    "version":  "0.1.2",
-    "notes":  "- Fixed proxy detection for local VPN clients, so connections work when the configured proxy is unavailable or when using third-party VPNs\n- Added wait tool for blocking or background waits on time, tasks, and page conditions\n- Fixed the wait line losing its elapsed time while waiting",
-    "pub_date":  "2026-11-28T03:28:15Z",
+    "version":  "0.1.3-nightly.261130",
+    "notes":  "- Added the Claude Chat provider: sign in with your Claude account cookies, any subscription works\n- All network traffic of the app now goes through one shared proxy gateway\n- The usage popup shows an estimated context size for chats that have no exact number yet, and provider quotas appear before a chat is started\n- Fixed the mention and command list position when typing multi-line messages, and an extra empty line after a trailing line break\n- Models from AgentRouter now report a 900K context window\n- Fixed settings overlapping the terminal divider and tightened the usage popup spacing",
+    "pub_date":  "2026-11-29T22:39:07Z",
     "platforms":  {
                       "windows-x86_64":  {
-                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVG1BM0lhZVFnb2l1Ri91Y243eTI3Q2N4cE1wREFseE1jVWtpUlRuZEVuK1BBMUtmeUcrdlNRQk0zMWdBUmJRMVN4ZDBYdUVoRFlnUFRUbEtvR2lEdk5Id0tiMHMyMndJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1ODM2MjMxCWZpbGU6bmFidWNvZGUtaW5zdGFsbGVyLmV4ZQl2ZXJzaW9uOjAuMS4yClpHRXBjd1BVOUFTRzJBMnNXTHdaTG53UTIyOVBQTVNmdkE3RGxXbm5rR2x0Uy95VDdlc2d0YXppQ2FDNnBUSzlhck9pSnhHYVhvVndnaUhtWE41QkRRPT0K",
-                                             "url":  "https://github.com/Koleso333/NabuCode/releases/download/v0.1.2/nabucode-installer.exe"
+                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVG1BM0lhZVFnb3RGc2NBdHh6ZUhBNVdGcGZldmxkTzYxUFR1VkFCZEhCZDRXVXdkVzAwZ3dQSnNDS1ZKYUJZc1U2NFlzOU15UGhVZHVVUngyVm1iT2FvRDFqa2hpNEF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTkxNjc1CWZpbGU6bmFidWNvZGUtaW5zdGFsbGVyLmV4ZQl2ZXJzaW9uOjAuMS4zLW5pZ2h0bHkuMjYxMTMwCkNnU1hVRUhqSXE5emZDNzlIZGtPS3BhWkM1UkE3UUw5blIvS0NiNWhZdmh5aXNvMzJqWXJRbVlKMXFlQlNxc0JLZXM4Q0ZnOWV2YWo3SVRQelRXa0N3PT0K",
+                                             "url":  "https://github.com/Koleso333/NabuCode/releases/download/v0.1.3-nightly.261130/nabucode-installer.exe"
                                          }
                   }
 }
