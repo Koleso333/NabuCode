@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::{Server, api_keys::ApiKeyAccounts, failed};
 
 /// Built-in providers in the order they are offered.
-const BUILTIN: [(&str, &str, ProviderAuth); 12] = [
+const BUILTIN: [(&str, &str, ProviderAuth); 13] = [
     ("claude-account", "Claude", ProviderAuth::Account),
+    ("claudeaccchat", "Claude Chat", ProviderAuth::Account),
     ("chatgpt-account", "ChatGPT", ProviderAuth::Account),
     ("zcode-account", "ZCode Account", ProviderAuth::Account),
     ("grok-account", "Grok Account", ProviderAuth::Account),
@@ -31,6 +32,7 @@ const BUILTIN: [(&str, &str, ProviderAuth); 12] = [
 pub(crate) enum Handle {
     Antigravity(Arc<crate::antigravity::Accounts>),
     Claude(Arc<crate::claude::ClaudeAccounts>),
+    ClaudeAccChat(Arc<crate::claudeaccchat::Accounts>),
     ChatGpt(Arc<crate::chatgpt::ChatGptAccounts>),
     ZCode(Arc<crate::zcode::ZCodeAccounts>),
     Grok(Arc<crate::grok::GrokAccounts>),
@@ -45,6 +47,7 @@ impl Handle {
         match self {
             Self::Antigravity(p) => p.list(),
             Self::Claude(p) => p.list(),
+            Self::ClaudeAccChat(p) => p.list(),
             Self::ChatGpt(p) => p.list(),
             Self::ZCode(p) => p.list(),
             Self::Grok(p) => p.list(),
@@ -58,6 +61,7 @@ impl Handle {
         match self {
             Self::Antigravity(p) => shares(p.quota(), false),
             Self::Claude(p) => shares(p.quota(), false),
+            Self::ClaudeAccChat(p) => shares(p.quota(), true).into_iter().map(|mut bar| {bar.partial=p.quota_partial();bar}).collect(),
             Self::ChatGpt(p) => shares(p.quota(), false),
             // Their windows reset on a fixed schedule, used or not
             Self::ZCode(p) => shares(p.quota(), true),
@@ -87,6 +91,7 @@ impl Handle {
         match self {
             Self::Antigravity(p) => p.login().await,
             Self::Claude(p) => p.login(),
+            Self::ClaudeAccChat(_) => Err("Use cookie import for ClaudeAccChat".into()),
             Self::ChatGpt(p) => p.login().await,
             Self::ZCode(p) => p.login(language.unwrap_or_default(), timezone.unwrap_or_default()).await,
             Self::Grok(p) => p.login().await,
@@ -109,6 +114,7 @@ impl Handle {
             (Self::Grok(p), _) => p.remove(email),
             (Self::WorkBuddy(p), _) => p.remove(email),
             (Self::DeepAi(p), _) => return p.remove(email, id),
+            (Self::ClaudeAccChat(p), _) => return p.remove(email, id),
             (Self::CoArena(p) | Self::Keys(p), _) => p.remove(email),
         }
         Ok(())
@@ -119,6 +125,7 @@ impl Handle {
         match self {
             Self::Antigravity(p) => p.check_all(true).await,
             Self::Claude(p) => p.check_all().await,
+            Self::ClaudeAccChat(p) => p.check_all().await,
             Self::ChatGpt(p) => p.check_all().await,
             Self::ZCode(p) => p.check_all().await,
             Self::Grok(p) => p.check_all().await,
@@ -133,6 +140,7 @@ impl Handle {
         match self {
             Self::Antigravity(_) => {}
             Self::Claude(p) => p.check_limited().await,
+            Self::ClaudeAccChat(p) => p.check_all().await,
             Self::ChatGpt(p) => p.check_periodic().await,
             Self::ZCode(p) => p.check_limited().await,
             Self::Grok(p) => p.check_all().await,
@@ -286,6 +294,7 @@ impl Server {
         Some(match provider {
             "antigravity" => Handle::Antigravity(self.antigravity.clone()),
             "claude-account" => Handle::Claude(self.claude.clone()),
+            "claudeaccchat" => Handle::ClaudeAccChat(self.claudeaccchat.clone()),
             "chatgpt-account" => Handle::ChatGpt(self.chatgpt.clone()),
             "zcode-account" => Handle::ZCode(self.zcode.clone()),
             "grok-account" => Handle::Grok(self.grok.clone()),

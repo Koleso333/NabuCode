@@ -109,16 +109,16 @@ function ShareRow(props: { share: Share; limit: number; free?: "track" | "reserv
   </div>;
 }
 
-function Breakdown(props: { parts: ContextParts; used: number; limit: number; compactAt?: number }) {
+function Breakdown(props: { parts: ContextParts; used: number; limit: number; compactAt?: number; estimated?: boolean }) {
   const text = () => tr().usage;
   const shares = () => usedShares(props.parts, props.used);
   const taken = () => shares().taken.reduce((sum, s) => sum + s.tokens, 0);
   const free = () => Math.max(0, props.limit - taken());
   const untilCompact = () => props.compactAt === undefined ? free() : Math.max(0, props.compactAt * props.limit - taken());
   return <div class="context-breakdown">
-    <div class="context-section">{text().taken(tokenCount(taken()))}</div>
+    <div class="context-section">{text().taken(`${props.estimated ? "≈" : ""}${tokenCount(taken())}`)}</div>
     <For each={shares().taken}>{s => <ShareRow share={s} limit={props.limit} />}</For>
-    <div class="context-section">{text().free(tokenCount(free()))}</div>
+    <div class="context-section">{text().free(`${props.estimated ? "≈" : ""}${tokenCount(free())}`)}</div>
     <ShareRow share={{ name: props.compactAt === undefined ? text().untilLimit : text().untilCompactRow, tokens: untilCompact() }}
       limit={props.limit} free="track" />
     <Show when={props.compactAt !== undefined}>
@@ -132,7 +132,7 @@ function Breakdown(props: { parts: ContextParts; used: number; limit: number; co
 }
 
 /** The context window; with `loadParts` it opens into what the next request holds. */
-function ContextBlock(props: { used: number; limit: number; loadParts?: () => Promise<ContextParts> }) {
+function ContextBlock(props: { used: number; limit: number; estimated?: boolean; loadParts?: () => Promise<ContextParts> }) {
   const filled = () => Math.min(1, props.used / props.limit);
   const compactAt = () => preferences.compaction.auto ? preferences.compaction.threshold / 100 : undefined;
   const [breakdownOpen, setBreakdownOpen] = createSignal(false);
@@ -150,7 +150,7 @@ function ContextBlock(props: { used: number; limit: number; loadParts?: () => Pr
         <span class="context-title">{tr().usage.contextWindow}
           <Show when={props.loadParts}><span class="chevron" classList={{ open: open() }}><Glyph name="chevron-right" size={12} /></span></Show>
         </span>
-        <span>{percent(filled())} | {tokenCount(props.used)}</span>
+        <span>{props.estimated ? "≈" : ""}{percent(filled())} | {props.estimated ? "≈" : ""}{tokenCount(props.used)}</span>
       </div>
       <Meter fraction={filled()} marker={compactAt()} segments={segments()} />
       <div class="usage-scale"><span>0</span>
@@ -158,17 +158,19 @@ function ContextBlock(props: { used: number; limit: number; loadParts?: () => Pr
         <span>{tokenCount(props.limit)}</span></div>
     </Dynamic>
     <Show when={open() && parts.latest}>{loaded =>
-      <Breakdown parts={loaded()} used={props.used} limit={props.limit} compactAt={compactAt()} />}</Show>
+      <Breakdown parts={loaded()} used={props.used} limit={props.limit} compactAt={compactAt()} estimated={props.estimated} />}</Show>
   </>;
 }
 
 /** The usage popup: provider quotas, then the context window. */
 export function Usage(props: {
-  bars: UsageBar[]; context: { used: number; limit: number }; onOpen?: () => void; loadParts?: () => Promise<ContextParts>;
+  bars: UsageBar[]; context?: { used: number; limit: number; estimated?: boolean }; onOpen?: () => void; loadParts?: () => Promise<ContextParts>;
 }) {
   return <div class="popup usage-popup panel-frame">
     <For each={props.bars}>{bar => <UsageLine bar={bar} onOpen={props.onOpen} />}</For>
-    <Show when={props.bars.length}><div class="usage-divider" /></Show>
-    <ContextBlock used={props.context.used} limit={props.context.limit} loadParts={props.loadParts} />
+    <Show when={props.context}>{context => <>
+      <Show when={props.bars.length}><div class="usage-divider" /></Show>
+      <ContextBlock used={context().used} limit={context().limit} estimated={context().estimated} loadParts={props.loadParts} />
+    </>}</Show>
   </div>;
 }

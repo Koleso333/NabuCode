@@ -8,6 +8,10 @@ export type FieldControl = { focus: () => void; element: () => HTMLDivElement };
 /** Where the caret types a mark: the sign and what follows it, started at the field's start or after a space. */
 type Trigger = { node: Text; start: number; end: number; sign: Mark["sign"]; query: string };
 
+const lineHeight = 20;
+// The list stands as far above the typed line as it stands above a one-line field
+const listGap = 14;
+
 const sameSpot = (a: Pick<Trigger, "node" | "start"> | undefined, b: Pick<Trigger, "node" | "start"> | undefined) => !!a && !!b && a.node === b.node && a.start === b.start;
 const escape = (text: string) => text.replace(/[&<>"]/g, char => `&#${char.charCodeAt(0)};`);
 
@@ -51,7 +55,16 @@ function readPieces(root: HTMLElement): Piece[] {
     });
   };
   walk(root);
+  // A line break typed at the end gets one more "\n" from Chromium that only keeps the empty last line open
+  if (root.lastChild instanceof Text && root.lastChild.data.endsWith("\n")) dropLastBreak(pieces);
   return pieces;
+}
+
+function dropLastBreak(pieces: Piece[]) {
+  const last = pieces.at(-1);
+  if (typeof last !== "string") return;
+  if (last.length > 1) pieces[pieces.length - 1] = last.slice(0, -1);
+  else pieces.pop();
 }
 
 function writePieces(root: HTMLElement, pieces: Piece[]) {
@@ -68,6 +81,31 @@ function caretToEnd(root: HTMLElement) {
   const selection = getSelection();
   selection?.removeAllRanges();
   selection?.addRange(range);
+}
+
+/** Where the caret's line stands; an empty line has no caret rectangle, so a character next to the caret tells it. */
+function caretLine(): { top: number; bottom: number } | undefined {
+  const selection = getSelection();
+  if (!selection?.isCollapsed || !selection.rangeCount) return;
+  const caret = selection.getRangeAt(0);
+  const own = caret.getClientRects()[0];
+  if (own?.height) return own;
+  const node = caret.startContainer;
+  if (!(node instanceof Text)) return;
+  const at = caret.startOffset;
+  const around = document.createRange();
+  if (at < node.length) {
+    around.setStart(node, at);
+    around.setEnd(node, at + 1);
+    const next = around.getClientRects()[0];
+    if (next?.height) return next;
+  }
+  if (at === 0) return;
+  around.setStart(node, at - 1);
+  around.setEnd(node, at);
+  const before = around.getClientRects()[0];
+  if (!before?.height) return;
+  return node.data[at - 1] === "\n" ? { top: before.bottom, bottom: before.bottom + lineHeight } : before;
 }
 
 function findTrigger(root: HTMLElement): Trigger | undefined {
@@ -104,6 +142,9 @@ export function ComposerField(props: {
   const [active, setActive] = createSignal(0);
   const [hovered, setHovered] = createSignal<{ mark: Mark; box: DOMRect }>();
   const [empty, setEmpty] = createSignal(true);
+  // The field scrolling or resizing moves the sign, so the list has to follow
+  const [moved, setMoved] = createSignal(0);
+  const followSign = () => setMoved(count => count + 1);
 
   const marked = createMemo(() => { trigger(); return marksOf(readPieces(field ?? document.createElement("div"))); });
   const items = createMemo(() => {
@@ -161,7 +202,12 @@ export function ComposerField(props: {
     setTrigger(current);
   }
   const selectionChanged = () => updateTrigger();
-  onMount(() => document.addEventListener("selectionchange", selectionChanged));
+  onMount(() => {
+    document.addEventListener("selectionchange", selectionChanged);
+    const resizes = new ResizeObserver(followSign);
+    resizes.observe(field);
+    onCleanup(() => resizes.disconnect());
+  });
   onCleanup(() => document.removeEventListener("selectionchange", selectionChanged));
 
   function choose(choice: Choice) {
@@ -214,6 +260,21 @@ export function ComposerField(props: {
     else props.onEnter();
   }
 
+  // The field's height follows the text a frame later, so the caret is brought into view after it
+  function revealCaret() {
+    const line = caretLine();
+    if (!line) return;
+    const box = field.getBoundingClientRect();
+    if (line.bottom > box.bottom) field.scrollTop += line.bottom - box.bottom;
+    else if (line.top < box.top) field.scrollTop -= box.top - line.top;
+  }
+
+  function input() {
+    emit();
+    updateTrigger();
+    requestAnimationFrame(revealCaret);
+  }
+
   function paste(event: ClipboardEvent) {
     event.preventDefault();
     const data = event.clipboardData;
@@ -231,16 +292,19 @@ export function ComposerField(props: {
   }
   const description = (mark: Mark) => choices().find(choice => choice.kind === mark.kind && choice.name === mark.name)?.description;
 
-  // The list stands over the sign; the description of the active row beside it
+  // The list stands over the sign's line; the description of the active row beside it
   const anchor = createMemo(() => {
     const current = trigger();
     if (!open() || !current) return;
+    moved();
     const range = document.createRange();
     range.setStart(current.node, current.start);
     range.setEnd(current.node, current.start + 1);
     const sign = range.getBoundingClientRect();
-    const frame = field.closest(".composer")!.getBoundingClientRect();
-    return { left: sign.left - 9, bottom: innerHeight - frame.top + 6 };
+    const box = field.getBoundingClientRect();
+    // A sign scrolled out of the field keeps the list at the field's edge
+    const middle = Math.min(Math.max(sign.top + sign.height / 2, box.top), box.bottom);
+    return { left: sign.left - 9, bottom: innerHeight - (middle - lineHeight / 2) + listGap };
   });
 
   props.control({ focus: () => { field.focus(); caretToEnd(field); }, element: () => field });
@@ -248,7 +312,7 @@ export function ComposerField(props: {
   return <>
     <div ref={field} class="composer-field" contentEditable={!props.disabled} role="textbox" aria-multiline="true" aria-label={props.label}
       classList={{ empty: empty(), refused: props.refused }} data-placeholder={props.placeholder} spellcheck={false}
-      onInput={() => { emit(); updateTrigger(); }} onKeyDown={keyDown} onPaste={paste} onBlur={() => setTrigger(undefined)}
+      onInput={input} onKeyDown={keyDown} onPaste={paste} onScroll={followSign} onBlur={() => setTrigger(undefined)}
       onPointerOver={pointerOver} onPointerLeave={() => setHovered(undefined)} />
     <Scrollbar target={() => field} class="composer-scroll" control={control => props.onScroll?.(control)} />
     <Show when={anchor()}>{place => <MarkList items={items()} active={active()} left={place().left} bottom={place().bottom}

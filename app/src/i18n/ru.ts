@@ -354,6 +354,7 @@ export const ru = {
       removeDescription: "Провайдер отключится, его аккаунты и настройки удалятся.",
       removeConfirm: "Удалить",
       notes: {
+        claudeaccchat: "Аккаунт Claude с любой подпиской",
         "claude-account": "Аккаунт Claude с подпиской Pro, Max и другими",
         "chatgpt-account": "Аккаунт ChatGPT с подпиской Plus, Pro и другими",
         "zcode-account": "Аккаунт Zai с любой подпиской (free)",
@@ -371,6 +372,7 @@ export const ru = {
       page: {
         back: "К списку провайдеров",
         signIn: "Подключение",
+        cookies: { title: "Вход по cookies", description: "Вставьте sessionKey, sessionKeyV3 или полный заголовок Cookie." },
         browser: { title: "Вход через браузер", description: "Откроется страница входа, аккаунт появится в списке ниже" },
         login: "Войти",
         waiting: "Жду входа…",

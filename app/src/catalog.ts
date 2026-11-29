@@ -12,7 +12,7 @@ export { serverModels };
 
 const keyOf = (providerID: string, modelID: string) => `${providerID}\n${modelID}`;
 
-export const providerIcon = (id: string) => `providers/${providerIcons.has(id) ? id : "synthetic"}`;
+export const providerIcon = (id: string) => `providers/${id === "claudeaccchat" ? "claude-account" : providerIcons.has(id) ? id : "synthetic"}`;
 
 /** Switched off in the models list: not offered in the composer. */
 export const isHidden = (model: Model) => hidden().has(keyOf(model.provider.id, model.id));

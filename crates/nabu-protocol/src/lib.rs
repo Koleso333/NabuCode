@@ -41,6 +41,7 @@ pub enum Request {
     /// The code a sign-in page shows for pasting back (Claude).
     ProviderLoginFinish { provider: String, code: String },
     ProviderAddKeys { provider: String, keys: Vec<String> },
+    ProviderImportCookies { provider: String, cookie: String },
     ProviderRemove {
         provider: String,
         email: String,

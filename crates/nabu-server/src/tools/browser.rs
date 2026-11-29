@@ -37,6 +37,7 @@ pub async fn render(url: &str) -> Result<(String, bool), String> {
     let profile = std::env::temp_dir().join(format!("nabucode-render-{}", super::shell::unique()));
     let mut command = Command::new(&browser);
     command
+        .args(nabu_network::chromium_args())
         .args([
             "--headless",
             "--disable-gpu",

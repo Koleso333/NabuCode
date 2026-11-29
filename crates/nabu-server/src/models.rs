@@ -15,6 +15,7 @@ pub struct Models {
     pub core: Core,
     antigravity: Arc<Accounts>,
     claude: Arc<ClaudeAccounts>,
+    claudeaccchat: Arc<crate::claudeaccchat::Accounts>,
     chatgpt: Arc<ChatGptAccounts>,
     zcode: Arc<crate::zcode::ZCodeAccounts>,
     grok: Arc<crate::grok::GrokAccounts>,
@@ -44,6 +45,7 @@ impl Models {
         core: Core,
         antigravity: Arc<Accounts>,
         claude: Arc<ClaudeAccounts>,
+        claudeaccchat: Arc<crate::claudeaccchat::Accounts>,
         chatgpt: Arc<ChatGptAccounts>,
         zcode: Arc<crate::zcode::ZCodeAccounts>,
         workbuddy: Arc<crate::workbuddy::WorkBuddyAccounts>,
@@ -61,6 +63,7 @@ impl Models {
             core,
             antigravity,
             claude,
+            claudeaccchat,
             chatgpt,
             zcode,
             workbuddy,
@@ -97,6 +100,7 @@ impl Models {
                 })
             }
             "claude-account" => self.claude.route(session, model, request),
+            "claudeaccchat" => self.claudeaccchat.route(session, model, request),
             "chatgpt-account" => self.chatgpt.route(session, model, request),
             "zcode-account" => self.zcode.route(session, model, request),
             "grok-account" => self.grok.route(session, model),
@@ -115,6 +119,7 @@ impl Models {
     pub fn providers(&self) -> Vec<Provider> {
         [
             self.claude.provider(),
+            self.claudeaccchat.provider(),
             self.chatgpt.provider(),
             self.zcode.provider(),
             self.workbuddy.provider(),
@@ -132,6 +137,10 @@ impl Models {
         .chain(self.custom.catalog())
         .filter(|provider| self.switches.enabled(&provider.id))
         .collect()
+    }
+
+    pub async fn finish_route(&self, model: &ModelRef, route: &Route) {
+        if model.provider_id == crate::claudeaccchat::ID { self.claudeaccchat.finish(route).await; }
     }
 
     pub fn limits(&self, model: &ModelRef) -> Option<(u64, u64)> {
@@ -173,6 +182,7 @@ impl Models {
             "gemini" => return self.gemini.gemini_refused(account, &model.model_id, error),
             _ if error.kind != ErrorKind::RateLimited => return false,
             "claude-account" => self.claude.limited(account, message),
+            "claudeaccchat" => self.claudeaccchat.limited(account, message),
             "chatgpt-account" => self.chatgpt.limited(account, message),
             "coarena" => return self.coarena.limited(account, error),
             "clauden" => return self.clauden.limited(account, error),

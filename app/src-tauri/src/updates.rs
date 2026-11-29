@@ -39,7 +39,8 @@ pub async fn update_check(app: AppHandle, updates: State<'_, Updates>, channel: 
         return Err(format!("Unknown channel: {channel}"));
     }
     let url = format!("{MANIFESTS}/{channel}.json").parse().map_err(|error| format!("{error}"))?;
-    let updater = app.updater_builder().endpoints(vec![url]).and_then(|builder| builder.build()).map_err(|error| error.to_string())?;
+    let proxy = nabu_network::proxy_url().parse().map_err(|error| format!("{error}"))?;
+    let updater = app.updater_builder().proxy(proxy).endpoints(vec![url]).and_then(|builder| builder.build()).map_err(|error| error.to_string())?;
     let update = match updater.check().await {
         Ok(update) => update,
         // GitHub answered without the manifest: no release in this channel yet

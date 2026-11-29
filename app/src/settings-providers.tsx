@@ -3,7 +3,7 @@ import type { Account, ProviderEntry } from "@nabu/protocol";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { tr } from "./i18n";
-import { ConfirmDialog, ContextMenu, Glyph, IconButton, MenuItem, Popover, Press } from "./controls";
+import { Dialog, ConfirmDialog, ContextMenu, Glyph, IconButton, MenuItem, Popover, Press } from "./controls";
 import { Button, Empty, FilterField, Page, Row, Section, TextBox, Toggle, ToggleRow, type Text } from "./settings-parts";
 import { accountsOf, catalog, entryOf, onLoginFailed, usageOf, watchProvider } from "./providers";
 import { isHidden, providerIcon, serverModels, setModelsHidden } from "./catalog";
@@ -83,6 +83,16 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
   // Claude's sign-in page shows a code that is pasted back here
   const [code, setCode] = createSignal<string | null>(null);
   const [key, setKey] = createSignal("");
+  const [cookieInput, setCookieInput] = createSignal<string | null>(null);
+  const [importingCookies, setImportingCookies] = createSignal(false);
+  async function importCookies() {
+    const cookie = cookieInput()?.trim();
+    if (!cookie || importingCookies()) return;
+    setImportingCookies(true);
+    try { await request("providerImportCookies", { provider: props.id, cookie }); setCookieInput(null); }
+    catch (cause) { showFailure(cause); }
+    finally { setImportingCookies(false); }
+  }
   watchProvider(props.id);
   onCleanup(onLoginFailed((provider, message) => {
     if (provider !== props.id) return;
@@ -127,9 +137,19 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
   return <Page title={title()} action={<Show when={entry()}>{current =>
     <Toggle label={tr().settings.providers.enabled(current().name)} on={current().enabled} onChange={on => setEnabled(current(), on)} />}</Show>}>
     <Show when={keys()} fallback={<Section title={text().signIn}>
-      <Row title={text().browser.title} description={text().browser.description}>
+      <Show when={props.id === "claudeaccchat"} fallback={<Row title={text().browser.title} description={text().browser.description}>
         <Button label={signingIn() ? text().waiting : text().login} icon="plus-small" onClick={() => void signIn()} />
-      </Row>
+      </Row>}>
+        <Row title={text().cookies.title} description={text().cookies.description}>
+          <Button label={text().login} icon="plus-small" onClick={() => setCookieInput("")} />
+        </Row>
+      </Show>
+      <Show when={cookieInput() !== null}>
+        <Dialog title="Claude Chat — Cookies" onClose={() => { if (!importingCookies()) setCookieInput(null); }}>
+          <input class="text-box grow" type="password" autocomplete="off" aria-label="Cookie header" placeholder="sessionKey=…" value={cookieInput()!} onInput={event => setCookieInput(event.currentTarget.value)} onKeyDown={event => { if (event.key === "Enter") void importCookies(); }} />
+          <Button label={importingCookies() ? text().checking : text().code.connect} disabled={importingCookies() || !cookieInput()?.trim()} onClick={() => void importCookies()} />
+        </Dialog>
+      </Show>
       <Show when={code() !== null}>
         <Row title={text().code.title} class="key-row">
           <TextBox label={text().code.title} placeholder={text().code.placeholder} value={code()!} class="grow" onInput={setCode} onEnter={finishSignIn} />
@@ -179,7 +199,6 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
     </Show>
     <Show when={props.id === "coarena"}>
       <Section title={text().options}>
-        <OptionRow text={text().directChecks} load={() => request("coArenaDirectChecks")} save={enabled => request("setCoArenaDirectChecks", { enabled })} />
         <OptionRow text={text().experimentalContext} load={() => request("coArenaExperimentalContext")}
           save={enabled => request("setCoArenaExperimentalContext", { enabled })} />
       </Section>

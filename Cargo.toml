@@ -3,18 +3,20 @@ resolver = "3"
 members = ["crates/*", "providers/*"]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3-nightly.261130"
 edition = "2024"
 publish = false
 
 [workspace.dependencies]
 nabu-protocol = { path = "crates/nabu-protocol" }
+nabu-network = { path = "crates/nabu-network" }
 nabu-server = { path = "crates/nabu-server" }
 ncore = { git = "https://github.com/Koleso333/NabuCore", branch = "main" }
 ncore-tokio = { git = "https://github.com/Koleso333/NabuCore", branch = "main" }
 ncore-mcp = { git = "https://github.com/Koleso333/NabuCore", branch = "main" }
 ncore-antigravity = { path = "providers/ncore-antigravity" }
 ncore-claudesub = { path = "providers/ncore-claudesub" }
+ncore-claudeaccchat = { path = "providers/ncore-claudeaccchat" }
 ncore-chatgptsub = { path = "providers/ncore-chatgptsub" }
 ncore-zcodeacc = { path = "providers/ncore-zcodeacc" }
 ncore-grokacc = { path = "providers/ncore-grokacc" }

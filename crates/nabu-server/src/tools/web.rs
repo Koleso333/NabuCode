@@ -9,6 +9,8 @@ pub const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/5
 /// The system TLS (schannel on Windows): Brave answers rustls with 429.
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::all(nabu_network::proxy_url()).expect("valid proxy gateway URL"))
         .user_agent(AGENT)
         .timeout(Duration::from_secs(30))
         .build()

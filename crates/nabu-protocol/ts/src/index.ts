@@ -309,6 +309,7 @@ export type Requests = {
   sessionContext: { params: { sessionID: string }; result: ContextParts }
   providerLogin: { params: { provider: string; language?: string; timezone?: string }; result: { url: string } }
   providerLoginFinish: { params: { provider: string; code: string }; result: Done }
+  providerImportCookies: { params: { provider: string; cookie: string }; result: Done }
   providerAddKeys: { params: { provider: string; keys: string[] }; result: Done }
   providerRemove: { params: { provider: string; email: string; id?: string }; result: Done }
   providerRemoveAll: { params: { provider: string }; result: Done }

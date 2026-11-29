@@ -151,6 +151,9 @@ fn spawn(data: &Path) -> Result<std::process::Child, String> {
     }
     let mut command = Command::new(server_path()?);
     command.args(["serve", "--shared", "--data"]).arg(data);
+    if let Some(proxy) = nabu_network::upstream() {
+        command.env("NABUCODE_UPSTREAM_PROXY", proxy);
+    }
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
     #[cfg(windows)]
     {

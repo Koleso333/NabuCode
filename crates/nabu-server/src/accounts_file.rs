@@ -201,7 +201,7 @@ pub struct AccountStore<C> {
     pub key: String,
 }
 
-fn new_key() -> String {
+pub(crate) fn new_key() -> String {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes).expect("os random");
     bytes.iter().map(|b| format!("{b:02x}")).collect()

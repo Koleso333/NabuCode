@@ -350,6 +350,7 @@ export const en: Dictionary = {
       removeDescription: "The provider will be disconnected and its accounts and settings deleted.",
       removeConfirm: "Remove",
       notes: {
+        claudeaccchat: "Claude account with any subscription",
         "claude-account": "A Claude account with Pro, Max or another plan",
         "chatgpt-account": "A ChatGPT account with Plus, Pro or another plan",
         "zcode-account": "A Zai account with any plan (free)",
@@ -367,6 +368,7 @@ export const en: Dictionary = {
       page: {
         back: "Back to providers",
         signIn: "Connection",
+        cookies: { title: "Sign in with cookies", description: "Paste sessionKey, sessionKeyV3 or a complete Cookie header." },
         browser: { title: "Sign in with the browser", description: "A sign-in page opens; the account appears in the list below" },
         login: "Sign in",
         waiting: "Waiting for sign-in…",

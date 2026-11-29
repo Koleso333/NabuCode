@@ -190,7 +190,7 @@ fn run(
     }
     let script = Script::new(shell, &command)?;
     let mut process = script.command(shell)?;
-    process.current_dir(&cwd).stdin(Stdio::null()).envs(ENV);
+    process.current_dir(&cwd).stdin(Stdio::null()).envs(ENV).envs(nabu_network::proxy_env());
     detach(&mut process);
     if bool_arg(args, "background") {
         return jobs.start(process, script, &command, args, signals);

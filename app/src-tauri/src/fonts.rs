@@ -31,7 +31,7 @@ fn fonts_dir() -> Result<PathBuf, String> {
 }
 
 fn get(url: &str) -> Result<ureq::Response, String> {
-    ureq::get(url).set("User-Agent", BROWSER).timeout(Duration::from_secs(20)).call().map_err(|error| error.to_string())
+    ureq::AgentBuilder::new().proxy(ureq::Proxy::new(nabu_network::proxy_url()).map_err(|error| error.to_string())?).build().get(url).set("User-Agent", BROWSER).timeout(Duration::from_secs(20)).call().map_err(|error| error.to_string())
 }
 
 fn read_catalog() -> Result<String, String> {

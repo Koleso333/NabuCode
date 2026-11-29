@@ -1,0 +1,18 @@
+[package]
+name = "ncore-claudeaccchat"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+bytes = "1.12.1"
+futures-util = "0.3.34"
+ncore.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+ncore-tokio.workspace = true
+tokio = { version = "1.53.3", features = ["full"] }

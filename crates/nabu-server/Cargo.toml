@@ -9,9 +9,12 @@ path = "src/main.rs"
 
 [dependencies]
 nabu-protocol.workspace = true
+nabu-network.workspace = true
 ncore.workspace = true
 ncore-antigravity.workspace = true
 ncore-claudesub.workspace = true
+ncore-claudeaccchat.workspace = true
+cookie = "0.18.2"
 ncore-chatgptsub.workspace = true
 ncore-zcodeacc.workspace = true
 ncore-grokacc.workspace = true

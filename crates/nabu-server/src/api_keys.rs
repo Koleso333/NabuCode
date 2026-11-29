@@ -13,6 +13,7 @@ use ncore::{
     PassthroughBody, PassthroughOptions,
 };
 use ncore_agentrouter_bp::AgentRouterBP;
+#[cfg(test)]
 use ncore_tokio::HyperTransport;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -111,6 +112,9 @@ impl KeyProvider {
         }
         if matches!(self, Self::AgentRouter) && model.family == "gpt" {
             model.efforts = AGENTROUTER_EFFORTS.map(str::to_owned).to_vec();
+            if matches!(model.id.as_str(), "gpt-6.2-astra" | "gpt-6.2-sol") {
+                model.context = 900_000;
+            }
         }
         if matches!(self, Self::Clauden) {
             model.efforts.clear();
@@ -187,7 +191,6 @@ struct State {
     sessions: HashMap<String, String>,
     next: usize,
     experimental_context: bool,
-    direct_checks: bool,
     refreshed_at: Option<Instant>,
     sent_quota: Option<CoArenaQuota>,
 }
@@ -196,9 +199,7 @@ pub struct ApiKeyAccounts {
     provider: KeyProvider,
     file: Arc<AccountsFile<String>>,
     context_path: PathBuf,
-    direct_checks_path: PathBuf,
     core: Core,
-    direct_core: Option<Core>,
     events: broadcast::Sender<Event>,
     state: Mutex<State>,
     checking: tokio::sync::Mutex<()>,
@@ -215,10 +216,8 @@ impl ApiKeyAccounts {
         let file =
             AccountsFile::<String>::load(dir.join(format!("{}-keys.json", provider.id())), None);
         let context_path = dir.join("coarena-experimental-context.json");
-        let direct_checks_path = dir.join("coarena-direct-checks.json");
         let coarena = matches!(provider, KeyProvider::CoArena);
         let experimental_context = coarena && read_switch(&context_path);
-        let direct_checks = coarena && read_switch(&direct_checks_path);
         let entries = file
             .list()
             .into_iter()
@@ -228,14 +227,11 @@ impl ApiKeyAccounts {
             provider,
             file,
             context_path,
-            direct_checks_path,
-            core: Core::builder(net).build(),
-            direct_core: coarena.then(|| Core::builder(Arc::new(HyperTransport::new())).build()),
+            core: Core::builder(net.clone()).build(),
             events,
             state: Mutex::new(State {
                 entries,
                 experimental_context,
-                direct_checks,
                 ..State::default()
             }),
             checking: tokio::sync::Mutex::new(()),
@@ -355,15 +351,10 @@ impl ApiKeyAccounts {
     }
 
     pub fn direct_checks(&self) -> bool {
-        self.state.lock().unwrap().direct_checks
+        false
     }
 
-    pub fn set_direct_checks(&self, enabled: bool) -> std::io::Result<()> {
-        let mut state = self.state.lock().unwrap();
-        if state.direct_checks != enabled {
-            write_switch(&self.direct_checks_path, enabled)?;
-            state.direct_checks = enabled;
-        }
+    pub fn set_direct_checks(&self, _enabled: bool) -> std::io::Result<()> {
         Ok(())
     }
 
@@ -772,14 +763,9 @@ impl ApiKeyAccounts {
         };
         let endpoint = self.provider.endpoint(credentials);
         let cancel = CancelToken::new();
-        let core = self
-            .direct_core
-            .as_ref()
-            .filter(|_| self.direct_checks())
-            .unwrap_or(&self.core);
         let response = tokio::time::timeout(
             Duration::from_secs(45),
-            core.passthrough(&endpoint, request, PassthroughOptions::default(), &cancel),
+            self.core.passthrough(&endpoint, request, PassthroughOptions::default(), &cancel),
         )
         .await
         .map_err(|_| format!("{} request timed out", self.provider.name()))?
@@ -1859,41 +1845,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn coarena_checks_use_the_saved_route_and_keep_quota_when_rate_limited() {
-        let direct = Arc::new(Mock::default());
-        let proxy = Arc::new(Mock {
-            router_busy: Some(ROUTER_BUSY),
-            ..Mock::default()
-        });
+    async fn coarena_checks_cannot_bypass_the_shared_transport() {
+        let proxy = Arc::new(Mock::default());
         let (_, path) = accounts(proxy.clone());
-        let load = || {
-            ApiKeyAccounts::load(
-                KeyProvider::CoArena,
-                &path,
-                proxy.clone(),
-                broadcast::channel(32).0,
-            )
-        };
-        assert!(!load().direct_checks());
-        load().set_direct_checks(true).unwrap();
-        let mut coarena = load();
-        assert!(coarena.direct_checks());
-        Arc::get_mut(&mut coarena).unwrap().direct_core =
-            Some(Core::builder(direct.clone()).build());
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("coarena-direct-checks.json"), "true").unwrap();
+        let mut coarena = ApiKeyAccounts::load(
+            KeyProvider::CoArena,
+            &path,
+            proxy.clone(),
+            broadcast::channel(32).0,
+        );
+        coarena.set_direct_checks(true).unwrap();
+        assert!(!coarena.direct_checks());
         coarena.add(vec!["coarena-key".into()]).unwrap();
         coarena.check_all().await;
-
-        let requests = direct.seen.lock().unwrap();
-        assert_eq!(requests.len(), 3);
-        assert!(requests.iter().all(|request| request.method == "GET"));
-        drop(requests);
-        assert!(proxy.seen.lock().unwrap().is_empty());
+        assert_eq!(proxy.seen.lock().unwrap().len(), 3);
         assert_eq!(coarena.coarena_quota().total_usd, 5.0);
-
-        coarena.set_direct_checks(false).unwrap();
-        assert!(!load().direct_checks());
+        Arc::get_mut(&mut coarena).unwrap().core = Core::builder(Arc::new(Mock {
+            router_busy: Some(ROUTER_BUSY),
+            ..Mock::default()
+        })).build();
         coarena.check_all().await;
-        assert_eq!(proxy.seen.lock().unwrap().len(), 1);
         assert_eq!(coarena.list()[0].status, AccountStatus::Work);
         assert_eq!(coarena.coarena_quota().total_usd, 5.0);
 

@@ -6,13 +6,13 @@ pub mod chrome_extension;
 pub mod chrome_host;
 mod chatgpt;
 mod claude;
+mod claudeaccchat;
 mod custom_providers;
 mod deepai;
 mod files;
 #[cfg(test)]
 mod gemini_tests;
 mod grok;
-mod local_proxy;
 mod models;
 mod projects;
 mod prompt;
@@ -39,6 +39,7 @@ pub struct Server {
     providers_ready: watch::Sender<bool>,
     antigravity: Arc<antigravity::Accounts>,
     claude: Arc<claude::ClaudeAccounts>,
+    claudeaccchat: Arc<claudeaccchat::Accounts>,
     chatgpt: Arc<chatgpt::ChatGptAccounts>,
     zcode: Arc<zcode::ZCodeAccounts>,
     grok: Arc<grok::GrokAccounts>,
@@ -76,6 +77,7 @@ impl Server {
             events.clone(),
         );
         let claude = claude::ClaudeAccounts::load(data_dir, net.clone(), events.clone());
+        let claudeaccchat = claudeaccchat::Accounts::load(data_dir, model_transport.clone(), events.clone());
         let chatgpt = chatgpt::ChatGptAccounts::load(data_dir, net.clone(), events.clone());
         let zcode = zcode::ZCodeAccounts::load(data_dir, net.clone(), events.clone());
         let grok = grok::GrokAccounts::load(data_dir, net.clone(), events.clone());
@@ -117,6 +119,7 @@ impl Server {
             Core::builder(model_transport).build(),
             antigravity.clone(),
             claude.clone(),
+            claudeaccchat.clone(),
             chatgpt.clone(),
             zcode.clone(),
             workbuddy.clone(),
@@ -141,6 +144,7 @@ impl Server {
             providers_ready: watch::channel(false).0,
             antigravity,
             claude,
+            claudeaccchat,
             chatgpt,
             zcode,
             workbuddy,
@@ -230,6 +234,11 @@ impl Server {
             Request::ProviderLogin { provider, language, timezone } => self.login(&provider, language, timezone).await,
             Request::ProviderLoginFinish { provider, code } => self.finish_login(&provider, &code).await,
             Request::ProviderAddKeys { provider, keys } => self.add_keys(&provider, keys),
+            Request::ProviderImportCookies { provider, cookie } => {
+                if provider != claudeaccchat::ID { return Err(failed("This provider does not support cookie import".into())); }
+                self.claudeaccchat.import(&cookie).await.map_err(failed)?;
+                Ok(Reply::Done(Done {}))
+            },
             Request::ProviderRemove { provider, email, id } => self.remove(&provider, Some(&email), id.as_deref()),
             Request::ProviderRemoveAll { provider } => self.remove(&provider, None, None),
             Request::ProviderCheckAll { provider } => self.check_all(&provider),
@@ -525,7 +534,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
 }
 
 fn proxy_from_env() -> Option<Proxy> {
-    local_proxy::resolve()
+    Some(Proxy::parse(nabu_network::proxy_url()).expect("valid proxy gateway URL"))
 }
 
 #[cfg(test)]

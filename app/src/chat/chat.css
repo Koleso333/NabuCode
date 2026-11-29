@@ -1,8 +1,9 @@
-.chat-scroll { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+/* Leave the workspace's bottom divider uncovered when the terminal is open. */
+.chat-scroll { position: absolute; inset: 0 0 var(--bottom); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .chat-scroll::-webkit-scrollbar { display: none; }
 .chat-scroll.agent .chat-column { padding-top: 12px; }
 .chat-column { width: var(--composer-width); margin-left: var(--composer-left); padding: 24px 0 max(calc(var(--field-height) + 150px + var(--tray-height)), calc(var(--dock-height) + 60px)); display: flex; flex-direction: column; gap: 32px; --code-font: var(--font-code, 'Geist Mono', Consolas, monospace); }
-.chat-fade { position: absolute; left: 1px; right: 1px; bottom: 1px; height: max(calc(var(--field-height) + 110px + var(--tray-height)), calc(var(--dock-height) + 40px)); background: linear-gradient(to bottom, transparent, var(--workspace) 45%); pointer-events: none; }
+.chat-fade { position: absolute; left: 1px; right: 1px; bottom: var(--bottom); height: max(calc(var(--field-height) + 110px), calc(var(--dock-height) + 40px)); background: linear-gradient(to bottom, transparent, var(--workspace) 45%); pointer-events: none; }
 .composer-area.hidden { visibility: hidden; pointer-events: none; }
 
 .turn { display: flex; flex-direction: column; min-width: 0; }

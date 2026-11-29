@@ -79,6 +79,9 @@ impl Terminals {
         command.cwd(directory);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        for (key, value) in nabu_network::proxy_env() {
+            command.env(key, value);
+        }
         let mut child = pair
             .slave
             .spawn_command(command)

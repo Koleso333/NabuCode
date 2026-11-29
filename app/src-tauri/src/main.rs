@@ -131,6 +131,7 @@ fn main() {
         .setup(|app| {
             app.manage(Sidecar::start(app.handle().clone()));
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("/".into()))
+                .proxy_url(nabu_network::proxy_url().parse()?)
                 .title("NabuCode")
                 .inner_size(970.0, 621.0)
                 .position(10.0, 10.0)
@@ -138,7 +139,7 @@ fn main() {
                 .background_color(Color(18, 18, 18, 255))
                 .visible(false);
             #[cfg(windows)]
-            let builder = builder.decorations(false);
+            let builder = builder.decorations(false).additional_browser_args(&nabu_network::webview_args());
             let window = builder.build()?;
             if matches!(window.theme(), Ok(tauri::Theme::Light)) {
                 window.set_background_color(Some(Color(248, 248, 248, 255)))?;

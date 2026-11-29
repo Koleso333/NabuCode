@@ -51,6 +51,8 @@ impl CodexVersion {
 
 async fn latest_release() -> Option<String> {
     let response = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::all(nabu_network::proxy_url()).ok()?)
         .user_agent("NabuCode")
         .timeout(Duration::from_secs(4))
         .build()

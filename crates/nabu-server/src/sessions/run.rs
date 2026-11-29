@@ -63,7 +63,7 @@ pub async fn reply(
                 stop
             }
             Err(error) => {
-                if matches!(user.model.provider_id.as_str(), "agentrouter" | "gemini") {
+                if matches!(user.model.provider_id.as_str(), "agentrouter" | "gemini" | "claudeaccchat") {
                     failover_error = Some(error);
                 }
                 continue;
@@ -288,14 +288,21 @@ async fn run(
         // Record Gemini's model-specific refusal even if an earlier step already streamed.
         if let (RunStop::Failed(Error::Provider(e)), Some(account)) = (&mut out.stop, &route.account)
             && !model.fast
-            && (model.provider_id == "gemini" || turn.message.is_none())
+            && (matches!(model.provider_id.as_str(), "gemini" | "claudeaccchat") || turn.message.is_none())
             && sessions.models.limited(model, account, e)
             && turn.message.is_none()
         {
-            return Err(e.clone());
+            let error=e.clone();
+            drop(events);
+            sessions.models.finish_route(model,&route).await;
+            return Err(error);
         }
+        drop(events);
+        sessions.models.finish_route(model, &route).await;
         return Ok(out.stop);
     }
+    drop(events);
+    sessions.models.finish_route(model, &route).await;
     Ok(RunStop::Cancelled)
 }
 
@@ -1189,6 +1196,7 @@ mod tests {
                 events.clone(),
             ),
             crate::claude::ClaudeAccounts::load(&root, net.clone(), events.clone()),
+            crate::claudeaccchat::Accounts::load(&root, mock.clone(), events.clone()),
             crate::chatgpt::ChatGptAccounts::load(&root, net.clone(), events.clone()),
             crate::zcode::ZCodeAccounts::load(&root, net.clone(), events.clone()),
             crate::workbuddy::WorkBuddyAccounts::load(&root, net.clone(), events.clone()),

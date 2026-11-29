@@ -2,7 +2,13 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-use ncore_tokio::Proxy;
+fn valid(value: &str) -> bool {
+    url::Url::parse(value).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "socks5" | "socks5h")
+            && url.host_str().is_some()
+            && url.port_or_known_default().is_some()
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -90,21 +96,27 @@ fn is_client(name: &str) -> bool {
     })
 }
 
-pub(crate) fn resolve() -> Option<Proxy> {
-    let explicit = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
-        .iter()
-        .find_map(|key| {
-            std::env::var(key)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        });
-    select_url(explicit.as_deref(), find).and_then(|url| Proxy::parse(&url).ok())
+pub(crate) fn resolve() -> Option<String> {
+    let explicit = [
+        "NABUCODE_UPSTREAM_PROXY",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ]
+    .iter()
+    .find_map(|key| {
+        std::env::var(key)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    });
+    select_url(explicit.as_deref(), find)
 }
 
 fn select_url(explicit: Option<&str>, discover: impl FnOnce() -> Vec<Found>) -> Option<String> {
-    let explicit = explicit
-        .map(str::trim)
-        .filter(|url| Proxy::parse(url).is_ok());
+    let explicit = explicit.map(str::trim).filter(|url| valid(url));
     if let Some(url) = explicit {
         if explicit_works(url) {
             return Some(url.to_owned());
@@ -562,7 +574,7 @@ mod tests {
             })
             .unwrap();
             assert_eq!(selected, format!("socks5://{address}"));
-            assert!(Proxy::parse(&selected).is_ok());
+            assert!(valid(&selected));
         }
     }
 

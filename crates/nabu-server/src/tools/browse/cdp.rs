@@ -34,6 +34,7 @@ impl Chrome {
         let _ = std::fs::remove_file(&port_file);
         let mut command = Command::new(binary);
         command
+            .args(nabu_network::chromium_args())
             .args([
                 "--headless=new",
                 "--remote-debugging-port=0",

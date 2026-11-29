@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack, type JSX } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack, type JSX } from "solid-js";
 import { render } from "solid-js/web";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
@@ -8,7 +8,7 @@ import { tr } from "./i18n";
 import { applyFonts, installFont, loadCatalog } from "./fonts";
 import { preferences, setPreference } from "./preferences";
 import { contextUsage, createDemo, demoContextParts, demoUsage, models, type Project, type Session } from "./data";
-import type { Prompt, UsageBar } from "@nabu/protocol";
+import type { Prompt } from "@nabu/protocol";
 import { barFraction, Usage } from "./usage";
 import { entryOf, usageOf, watchProvider } from "./providers";
 import { openProviderPage } from "./settings-providers";
@@ -214,16 +214,47 @@ function App() {
   const model = createMemo(() => chosenModel(chatId(), availableModels()) ?? models[0]);
   const effort = () => chosenEffort(chatId(), model());
   const fast = () => chosenFast(chatId(), model());
-  const context = () => demoMode ? contextUsage : (session() && contextOf(session()!.id, availableModels())) || { used: 0, limit: model().context };
+  const [contextEstimate] = createResource(() => {
+    const id = chatId();
+    if (demoMode || !id || !chats[id]?.messages.length || (contextOf(id, availableModels())?.used ?? 0) > 0) return false;
+    const chat = chats[id];
+    const last = chat.messages.at(-1);
+    return { id, model: keyOf(model()), count: chat.messages.length, completed: last?.completed, busy: chat.busy };
+  }, async source => {
+    try {
+      const parts = await request("sessionContext", { sessionID: source.id });
+      return { id: source.id, model: source.model, parts, used: parts.messages + parts.tools + parts.system };
+    } catch { return undefined; }
+  });
+  const context = createMemo(() => {
+    const id = chatId();
+    if (!id) return undefined;
+    if (demoMode) return contextUsage;
+    const actual = contextOf(id, availableModels());
+    if (actual && actual.used > 0) return actual;
+    const estimate = contextEstimate();
+    const matches = estimate?.id === id && estimate.model === keyOf(model());
+    return { used: matches ? estimate.used : 0, limit: model().context, estimated: true };
+  });
   const contextParts = createMemo(() => {
-    if (demoMode) return () => Promise.resolve(demoContextParts);
-    const id = session()?.id;
-    return id ? () => request("sessionContext", { sessionID: id }) : undefined;
+    const id = chatId();
+    if (!id) return undefined;
+    return demoMode ? () => Promise.resolve(demoContextParts) : () => {
+      const estimate = contextEstimate();
+      return estimate?.id === id && estimate.model === keyOf(model())
+        ? Promise.resolve(estimate.parts) : request("sessionContext", { sessionID: id });
+    };
   });
   const usageBars = () => demoMode ? demoUsage[model().provider.id] ?? [] : usageOf(model().provider.id);
-  // The ring shows the quotas too, so they are kept current while a chat is open; opening the panel asks again
-  createEffect(() => { if ((session() || panel() === "usage") && !demoMode) watchProvider(model().provider.id); });
-  const usageRing = () => Math.max(Math.min(1, context().used / context().limit), ...usageBars().map(barFraction));
+  const hasUsage = () => usageBars().length > 0 || !!context();
+  // Keep the selected provider's quotas current even before a chat is created.
+  createEffect(() => { if (!demoMode && availableModels().length) watchProvider(model().provider.id); });
+  createEffect(() => { if (!hasUsage() && panel() === "usage") setPanel(null); });
+  const usageRing = () => {
+    const window = context();
+    const contextFraction = window && window.limit > 0 ? window.used / window.limit : 0;
+    return Math.max(contextFraction, ...usageBars().map(barFraction));
+  };
   const providerPage = () => panelMode || entryOf(model().provider.id)?.auth === "custom" ? undefined : () => {
     openSettings();
     setSettingsTab("providers");
@@ -922,7 +953,7 @@ function App() {
       <Show when={panel() === "effort" && effort()}>{level =>
         <div class="popup-anchor effort-anchor" style={{ left: `${effortCenter()}px` }}>
           <EffortPicker levels={model().efforts} value={level()} onPick={next => pickEffort(chatId(), model(), next)} onClose={closePanel} /></div>}</Show>
-      <Show when={panel() === "usage"}><div class="popup-anchor usage-anchor"><Usage bars={usageBars()} context={context()} onOpen={providerPage()} loadParts={contextParts()} /></div></Show>
+      <Show when={panel() === "usage" && hasUsage()}><div class="popup-anchor usage-anchor"><Usage bars={usageBars()} context={context()} onOpen={providerPage()} loadParts={contextParts()} /></div></Show>
       <div class="composer-controls">
         <div class="controls-left">
           <Press label={tr().composer.model(shownModel().name)} class="model-trigger" panelTrigger="model" selected={panel() === "model"} onClick={agentChat() ? undefined : () => togglePanel("model")}><Glyph name={shownModel().provider.icon} size={17} /><span class="truncate">{shownModel().name}</span></Press>
@@ -937,7 +968,7 @@ function App() {
               <Glyph name={fast() ? "bolt-filled" : "bolt"} size={16} /></Press>
           </Show>
         </div>
-        <Show when={session()}><Press label={tr().composer.usage} class="usage-trigger" panelTrigger="usage" selected={panel() === "usage"} onClick={() => togglePanel("usage")}>
+        <Show when={hasUsage()}><Press label={tr().composer.usage} class="usage-trigger" panelTrigger="usage" selected={panel() === "usage"} onClick={() => togglePanel("usage")}>
           <Ring fraction={usageRing()} /></Press></Show>
       </div>
       </div>
