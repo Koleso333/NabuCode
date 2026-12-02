@@ -6,7 +6,7 @@ mod stream;
 use bytes::Bytes;
 pub use credentials::{CredentialStore, Credentials, MemoryStore};
 use futures_util::{StreamExt, stream as streams};
-use ncore::rt::{BoxFuture, boxed, header};
+use ncore::rt::{BoxFuture, Clock, Spawner, boxed, header};
 use ncore::{
     Endpoint, Error, Format, Hook, HttpRequest, HttpResponse, Interests, Middleware, Next,
     RequestCtx, Transport,
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use stream::{Closing, Lease, Session, Slot};
+use stream::{Closing, Lease, Session, Slot, ToolWatch};
 
 pub const SESSION_HEADER: &str = "x-nabu-claudeaccchat-session";
 
@@ -32,6 +32,7 @@ pub struct Config {
     pub system_policy: SystemPolicy,
     pub max_sessions: usize,
     pub session_idle: Duration,
+    pub tool_timeout: Duration,
 }
 
 impl Default for Config {
@@ -41,6 +42,7 @@ impl Default for Config {
             system_policy: SystemPolicy::UserContext,
             max_sessions: 32,
             session_idle: Duration::from_secs(120),
+            tool_timeout: Duration::from_secs(180),
         }
     }
 }
@@ -49,6 +51,8 @@ pub struct ClaudeAccChat {
     store: Arc<dyn CredentialStore>,
     net: Arc<dyn Transport>,
     config: Config,
+    clock: Option<Arc<dyn Clock>>,
+    spawner: Option<Arc<dyn Spawner>>,
     limits: Arc<Mutex<Option<Value>>>,
     sessions: Arc<Mutex<HashMap<String, Slot>>>,
 }
@@ -58,6 +62,50 @@ fn failure(error: impl ToString) -> Error {
         name: "ClaudeAccChat".into(),
         message: error.to_string(),
     }
+}
+
+pub(crate) async fn delete_conversation(
+    net: &dyn Transport,
+    creds: &Credentials,
+    conversation: &str,
+) -> Result<(), String> {
+    let path = format!(
+        "/api/organizations/{}/chat_conversations/{conversation}",
+        creds.organization
+    );
+    match net.send(request(creds, "DELETE", &path, None)).await {
+        Ok(response) if (200..300).contains(&response.status) || response.status == 404 => Ok(()),
+        Ok(response) => Err(format!(
+            "conversation cleanup returned HTTP {}",
+            response.status
+        )),
+        Err(_) => Err("could not delete Claude Chat conversation".into()),
+    }
+}
+
+fn reset_session(
+    session: &mut Session,
+    credentials: &Credentials,
+    model: &str,
+    system: &Value,
+    limits: &Arc<Mutex<Option<Value>>>,
+) {
+    let uploads = std::mem::take(&mut session.uploads);
+    *session = Session::new(credentials.clone(), model.to_owned(), system.clone());
+    session.uploads = uploads;
+    session.limits = limits.clone();
+}
+
+fn is_side_channel_absent(error: &ncore::core::ProviderError) -> bool {
+    error.status == Some(404)
+        && serde_json::from_slice::<Value>(&error.raw)
+            .ok()
+            .and_then(|v| {
+                v["error"]["details"]["error_code"]
+                    .as_str()
+                    .map(|s| s == "side_channel_waiting_key_absent")
+            })
+            .unwrap_or(false)
 }
 
 impl ClaudeAccChat {
@@ -74,9 +122,17 @@ impl ClaudeAccChat {
             store,
             net,
             config,
+            clock: None,
+            spawner: None,
             limits: Arc::default(),
             sessions: Arc::default(),
         }
+    }
+
+    pub fn with_runtime(mut self, clock: Arc<dyn Clock>, spawner: Arc<dyn Spawner>) -> Self {
+        self.clock = Some(clock);
+        self.spawner = Some(spawner);
+        self
     }
 
     pub fn endpoint() -> Endpoint {
@@ -123,6 +179,38 @@ impl ClaudeAccChat {
             .map_err(failure)?;
         serde_json::from_slice(&protocol::read(response).await.map_err(failure)?)
             .map_err(|_| failure("invalid Claude Chat usage JSON"))
+    }
+
+    /// Minimal one-word generation in a temporary chat; returns `message_limit` when the stream carries it.
+    pub async fn probe(&self, model: &str) -> Result<Option<Value>, Error> {
+        let creds = self.credentials().await?;
+        let conversation = uuid::Uuid::new_v4().to_string();
+        let payload = json!({"prompt":"1","model":model,"timezone":"UTC","locale":"en-US","rendering_mode":"messages","attachments":[],"files":[],"tools":[],"turn_message_uuids":{"human_message_uuid":uuid::Uuid::new_v4().to_string(),"assistant_message_uuid":uuid::Uuid::new_v4().to_string()},"create_conversation_params":{"name":"ClaudeAccChat","model":model,"is_temporary":true,"include_conversation_preferences":false}});
+        let path = format!(
+            "/api/organizations/{}/chat_conversations/{conversation}/completion2",
+            creds.organization
+        );
+        let response = protocol::checked_generation(
+            self.net.as_ref(),
+            request(&creds, "POST", &path, Some(payload)),
+        )
+        .await?;
+        let mut body = response.body;
+        let mut parser = ncore::core::SseParser::new();
+        let mut found = None;
+        'read: while let Some(Ok(chunk)) = body.next().await {
+            for event in parser.feed(&chunk) {
+                if let Ok(value) = serde_json::from_str::<Value>(&event.data)
+                    && value["type"] == "message_limit"
+                {
+                    found = Some(value["message_limit"].clone());
+                    break 'read;
+                }
+            }
+        }
+        drop(body);
+        let _ = delete_conversation(self.net.as_ref(), &creds, &conversation).await;
+        Ok(found)
     }
 
     pub async fn bootstrap(&self) -> Result<Value, Error> {
@@ -178,28 +266,11 @@ impl ClaudeAccChat {
             Slot::Busy => unreachable!(),
         };
         let mut closing = Closing::new(self.sessions.clone(), key, conversation, creds);
-        if let Some(conversation) = &closing.conversation {
-            let path = format!(
-                "/api/organizations/{}/chat_conversations/{conversation}",
-                closing.credentials.organization
-            );
-            let result = self
-                .net
-                .send(request(&closing.credentials, "DELETE", &path, None))
-                .await;
-            let problem = match result {
-                Ok(response) if (200..300).contains(&response.status) || response.status == 404 => {
-                    None
-                }
-                Ok(response) => Some(format!(
-                    "conversation cleanup returned HTTP {}",
-                    response.status
-                )),
-                Err(_) => Some("could not delete Claude Chat conversation".into()),
-            };
-            if let Some(problem) = problem {
-                return Err(failure(problem));
-            }
+        if let Some(conversation) = &closing.conversation
+            && let Err(problem) =
+                delete_conversation(self.net.as_ref(), &closing.credentials, conversation).await
+        {
+            return Err(failure(problem));
         }
         closing.commit();
         Ok(())
@@ -274,7 +345,9 @@ impl ClaudeAccChat {
             let mut slots = self.sessions.lock().unwrap();
             let session = match slots.remove(&key) {
                 Some(Slot::Ready(session)) => {
-                    if session.touched.elapsed() > self.config.session_idle {
+                    if session.pending.is_none()
+                        && session.touched.elapsed() > self.config.session_idle
+                    {
                         slots.insert(key.clone(), Slot::Ready(session));
                         return Err(failure(
                             "session expired; close it explicitly before starting another conversation",
@@ -303,7 +376,22 @@ impl ClaudeAccChat {
             slots.insert(key.clone(), Slot::Busy);
             session
         };
-        let mut lease = Lease::new(self.sessions.clone(), key, session);
+        let tool_watch = self
+            .config
+            .replay_history
+            .then(|| {
+                self.clock
+                    .clone()
+                    .zip(self.spawner.clone())
+                    .map(|(clock, spawner)| ToolWatch {
+                        net: self.net.clone(),
+                        clock,
+                        spawner,
+                        timeout: self.config.tool_timeout,
+                    })
+            })
+            .flatten();
+        let mut lease = Lease::new(self.sessions.clone(), key, session, tool_watch);
         let session = lease.state.as_mut().unwrap();
         if session.credentials.organization != credentials.organization {
             return Err(failure(
@@ -377,8 +465,15 @@ impl ClaudeAccChat {
                 ));
             }
         }
-        let migrated = session.pending.is_some() && (tools != session.tools || additional_content)
-            || additional_messages;
+        let tool_expired = session.pending.is_some()
+            && (session.conversation.is_none()
+                || (self.config.replay_history
+                    && self.config.tool_timeout > Duration::ZERO
+                    && session.touched.elapsed() >= self.config.tool_timeout));
+        let mut migrated = session.pending.is_some()
+            && (tools != session.tools || additional_content)
+            || additional_messages
+            || tool_expired;
         if migrated {
             if !self.config.replay_history {
                 return Err(failure(
@@ -386,24 +481,15 @@ impl ClaudeAccChat {
                 ));
             }
             let old = session.conversation.clone();
-            let uploads = std::mem::take(&mut session.uploads);
-            *session = Session::new(credentials.clone(), model.clone(), system.clone());
-            session.uploads = uploads;
-            session.limits = self.limits.clone();
+            reset_session(session, &credentials, &model, &system, &self.limits);
             if let Some(old) = old {
-                let path = format!(
-                    "/api/organizations/{}/chat_conversations/{old}",
-                    credentials.organization
-                );
-                checked(
-                    self.net.as_ref(),
-                    request(&credentials, "DELETE", &path, None),
-                )
-                .await
-                .map_err(failure)?;
+                delete_conversation(self.net.as_ref(), &credentials, &old)
+                    .await
+                    .map_err(failure)?;
             }
         }
-        if let Some(pending) = &session.pending {
+        let mut send_completion = session.pending.is_none();
+        if let Some(pending) = session.pending.clone() {
             let content = current["content"].as_array().unwrap();
             let result = &content[0];
             let result_content = if let Some(text) = result["content"].as_str() {
@@ -420,9 +506,33 @@ impl ClaudeAccChat {
                 credentials.organization,
                 session.conversation.as_ref().unwrap()
             );
-            protocol::checked_generation(self.net.as_ref(), request(&credentials, "POST", &path, Some(json!({"type":"tool_result","tool_use_id":pending["id"],"content":result_content,"is_error":result["is_error"].as_bool().unwrap_or(false)})))).await?;
-            session.pending = None;
-        } else {
+            match protocol::checked_generation(
+                self.net.as_ref(),
+                request(
+                    &credentials,
+                    "POST",
+                    &path,
+                    Some(json!({"type":"tool_result","tool_use_id":pending["id"],"content":result_content,"is_error":result["is_error"].as_bool().unwrap_or(false)})),
+                ),
+            )
+            .await
+            {
+                Ok(_) => session.pending = None,
+                Err(Error::Provider(e))
+                    if self.config.replay_history && is_side_channel_absent(&e) =>
+                {
+                    let old = session.conversation.clone();
+                    reset_session(session, &credentials, &model, &system, &self.limits);
+                    if let Some(old) = old {
+                        let _ = delete_conversation(self.net.as_ref(), &credentials, &old).await;
+                    }
+                    migrated = true;
+                    send_completion = true;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if send_completion {
             let replay = (first || migrated) && self.config.replay_history && messages.len() > 1;
             let selected = if replay {
                 messages.as_slice()

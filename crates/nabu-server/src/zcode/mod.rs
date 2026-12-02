@@ -88,6 +88,7 @@ impl ZCodeAccounts {
                 email: e.label.clone(),
                 tier: e.report.tier.clone(),
                 status: e.report.status.clone(),
+                enabled: self.file.enabled(&e.key),
             })
             .collect()
     }
@@ -99,6 +100,7 @@ impl ZCodeAccounts {
                 .unwrap()
                 .entries
                 .iter()
+                .filter(|e| self.file.enabled(&e.key))
                 .flat_map(|e| &e.report.quota),
         )
     }
@@ -106,7 +108,7 @@ impl ZCodeAccounts {
     pub fn provider(&self) -> Option<Provider> {
         let mut models: Vec<Model> = Vec::new();
         for entry in &self.state.lock().unwrap().entries {
-            if matches!(entry.report.status, AccountStatus::Error { .. }) {
+            if matches!(entry.report.status, AccountStatus::Error { .. }) || !self.file.enabled(&entry.key) {
                 continue;
             }
             for model in &entry.report.models {
@@ -232,21 +234,47 @@ impl ZCodeAccounts {
         self.changed(true);
     }
 
+    pub fn set_enabled(self: &Arc<Self>, label: &str, enabled: bool) {
+        let keys: Vec<String> = {
+            let mut state = self.state.lock().unwrap();
+            let keys: Vec<String> = state
+                .entries
+                .iter()
+                .filter(|e| e.label == label)
+                .map(|e| e.key.clone())
+                .collect();
+            if !enabled {
+                state.sessions.retain(|_, key| !keys.contains(key));
+            }
+            keys
+        };
+        let due: Vec<String> = keys
+            .into_iter()
+            .filter(|key| self.file.set_enabled(key, enabled))
+            .collect();
+        self.changed(true);
+        if !due.is_empty() {
+            let this = self.clone();
+            tokio::spawn(async move { this.check(false, Some(&due)).await });
+        }
+    }
+
     pub async fn check_all(&self) {
-        self.check(false).await;
+        self.check(false, None).await;
     }
 
     pub async fn check_limited(&self) {
-        self.check(true).await;
+        self.check(true, None).await;
     }
 
-    async fn check(&self, limited_only: bool) {
+    async fn check(&self, limited_only: bool, only: Option<&[String]>) {
         let _checking = self.checking.lock().await;
         let entries = {
             let mut state = self.state.lock().unwrap();
             state
                 .entries
                 .iter_mut()
+                .filter(|e| self.file.enabled(&e.key) && only.is_none_or(|keys| keys.contains(&e.key)))
                 .filter(|e| {
                     !limited_only
                         || !e.blocked.is_empty()
@@ -295,6 +323,7 @@ impl ZCodeAccounts {
             .unwrap()
             .entries
             .iter()
+            .filter(|e| self.file.enabled(&e.key))
             .map(|e| (e.key.clone(), e.plugin.clone()))
             .collect::<Vec<_>>();
         let snapshots = join_all(plugins.iter().map(|(_, plugin)| async move {
@@ -325,7 +354,8 @@ impl ZCodeAccounts {
     ) -> Result<Route, String> {
         let mut state = self.state.lock().unwrap();
         let usable = |e: &&Entry| {
-            matches!(e.report.status, AccountStatus::Work)
+            self.file.enabled(&e.key)
+                && matches!(e.report.status, AccountStatus::Work)
                 && !e.blocked.contains(&model.model_id)
                 && e.report.models.iter().any(|m| m.id == model.model_id)
                 && e.report

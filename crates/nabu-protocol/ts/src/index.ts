@@ -51,11 +51,11 @@ export type Quota = { family: string; remaining: number; reset: string | null }
 export type Credits = { remaining: number; total: number; reset?: string }
 export type CoArenaQuota = { totalUsd: number; usedUsd: number; remainingUsd: number; reset: string | null; partial: boolean }
 
-export type Account = { email: string; id?: string; maxCredits?: number; tier: string | null; status: AccountStatus }
+export type Account = { email: string; id?: string; maxCredits?: number; tier: string | null; status: AccountStatus; enabled: boolean }
 
 export type ProviderAuth = "account" | "key" | "custom"
-/** `accounts`: accounts or keys added; a custom provider counts as one. */
-export type ProviderEntry = { id: string; name: string; auth: ProviderAuth; accounts: number; enabled: boolean }
+/** `accounts`: accounts or keys added; a custom provider counts as one. `failed`: every turned-on account or key ended with an error. */
+export type ProviderEntry = { id: string; name: string; auth: ProviderAuth; accounts: number; enabled: boolean; failed: boolean }
 /**
  * One bar of a provider's usage. `share`: `used` of `total` = 1; `label` is the provider's own window or family name.
  * `idle`: the window starts with the first request. `partial`: some keys weren't checked, so the sum is short.
@@ -99,6 +99,8 @@ export type SessionCompaction = {
   modelName: string
   tokensBefore: number
   tokensAfter: number
+  /** The person stopped it before it finished: no tokens were saved. */
+  stopped?: boolean
 }
 
 export type CompactionPhase = "waiting" | "streaming"
@@ -312,6 +314,7 @@ export type Requests = {
   providerImportCookies: { params: { provider: string; cookie: string }; result: Done }
   providerAddKeys: { params: { provider: string; keys: string[] }; result: Done }
   providerRemove: { params: { provider: string; email: string; id?: string }; result: Done }
+  providerSetAccountEnabled: { params: { provider: string; email: string; id?: string; enabled: boolean }; result: Done }
   providerRemoveAll: { params: { provider: string }; result: Done }
   providerCheckAll: { params: { provider: string }; result: Done }
   hiddenModels: { params: undefined; result: ModelKey[] }

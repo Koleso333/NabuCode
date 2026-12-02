@@ -136,6 +136,7 @@ impl GrokAccounts {
                 email: entry.label.clone(),
                 tier: entry.tier.clone(),
                 status: entry.status(),
+                enabled: self.file.enabled(&entry.key),
             })
             .collect()
     }
@@ -147,6 +148,7 @@ impl GrokAccounts {
             .unwrap()
             .entries
             .iter()
+            .filter(|entry| self.file.enabled(&entry.key))
             .filter_map(Entry::quota)
             .collect();
         crate::quota::combine(quotas.iter())
@@ -158,7 +160,7 @@ impl GrokAccounts {
         for model in state
             .entries
             .iter()
-            .filter(|entry| !matches!(entry.status, AccountStatus::Error { .. }))
+            .filter(|entry| !matches!(entry.status, AccountStatus::Error { .. }) && self.file.enabled(&entry.key))
             .flat_map(|entry| &entry.models)
         {
             if let Some(known) = models.iter_mut().find(|known| known.id == model.id) {
@@ -254,7 +256,32 @@ impl GrokAccounts {
         self.changed(true);
     }
 
+    pub fn set_enabled(self: &Arc<Self>, email: &str, enabled: bool) {
+        let keys: Vec<String> = self
+            .state
+            .lock()
+            .unwrap()
+            .entries
+            .iter()
+            .filter(|entry| entry.label == email)
+            .map(|entry| entry.key.clone())
+            .collect();
+        let due: Vec<String> = keys
+            .into_iter()
+            .filter(|key| self.file.set_enabled(key, enabled))
+            .collect();
+        self.changed(true);
+        if !due.is_empty() {
+            let this = self.clone();
+            tokio::spawn(async move { this.check(Some(&due)).await });
+        }
+    }
+
     pub async fn check_all(&self) {
+        self.check(None).await;
+    }
+
+    async fn check(&self, only: Option<&[String]>) {
         let _checking = self.checking.lock().await;
         let plugins = self
             .state
@@ -262,6 +289,7 @@ impl GrokAccounts {
             .unwrap()
             .entries
             .iter_mut()
+            .filter(|entry| self.file.enabled(&entry.key) && only.is_none_or(|keys| keys.contains(&entry.key)))
             .map(|entry| {
                 entry.checking = true;
                 (entry.key.clone(), entry.plugin.clone())
@@ -347,7 +375,7 @@ impl GrokAccounts {
         let mut eligible = state
             .entries
             .iter()
-            .filter(|entry| entry.supports(model))
+            .filter(|entry| self.file.enabled(&entry.key) && entry.supports(model))
             .peekable();
         if eligible.peek().is_none() {
             return Err("No working Grok account offers this model and reasoning level".into());
@@ -393,6 +421,7 @@ impl GrokAccounts {
             .unwrap()
             .entries
             .iter()
+            .filter(|entry| self.file.enabled(&entry.key))
             .map(|entry| (entry.key.clone(), entry.plugin.clone()))
             .collect()
     }

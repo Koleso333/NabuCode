@@ -339,7 +339,6 @@ fn combined_quota_affinity_failover_and_expired_limits() {
     let a = add_fixture(&accounts, "a", Some(0.8));
     let b = add_fixture(&accounts, "b", Some(0.4));
     assert!((accounts.quota()[0].remaining - 0.6).abs() < 1e-8);
-    assert!(!accounts.quota_partial());
     let model = ModelRef {
         provider_id: ID.into(),
         model_id: "fixture".into(),
@@ -384,7 +383,6 @@ fn combined_quota_affinity_failover_and_expired_limits() {
         .limited_until = Some(0);
     assert_eq!(route("after-reset").unwrap(), b);
     let unknown = add_fixture(&accounts, "unknown", None);
-    assert!(accounts.quota_partial());
     accounts.limited(&unknown, "limit");
     let restored = Accounts::load(&root, Arc::new(Mock::default()), broadcast::channel(16).0);
     assert!(
@@ -857,7 +855,6 @@ async fn refresh_keeps_models_quota_and_routes_until_replacement_is_ready() {
     assert!(matches!(accounts.list()[0].status, AccountStatus::Checking));
     assert_eq!(accounts.provider().unwrap().models[0].id, "fixture");
     assert!((accounts.quota()[0].remaining - 0.7).abs() < 1e-8);
-    assert!(!accounts.quota_partial());
     let model = ModelRef {
         provider_id: ID.into(),
         model_id: "fixture".into(),
@@ -874,5 +871,516 @@ async fn refresh_keeps_models_quota_and_routes_until_replacement_is_ready() {
     assert_eq!(accounts.provider().unwrap().models[0].id, "claude-test");
     assert!(matches!(accounts.list()[0].status, AccountStatus::Work));
     assert!((accounts.quota()[0].remaining - 0.7).abs() < 1e-8);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn window_without_reset_is_kept_and_merged_by_family() {
+    let mut saved = quota_from_limits(&json!({"windows":{"5h":{"utilization":0.0},"7d":{"utilization":0.2,"resets_at":1796554800}}}));
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].reset, None);
+    merge_quota(
+        &mut saved,
+        quota_from_limits(&json!({"windows":{"5h":{"utilization":0.5,"resets_at":1796554800}}})),
+    );
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved.iter().find(|q| q.family == "5h").unwrap().remaining, 0.5);
+}
+
+#[tokio::test]
+async fn server_failover_on_sse_usage_limit_after_tool_call() {
+    use nabu_protocol::{Part, Prompt, PromptPart, Reply, Request, SessionStatus, ToolState};
+    fn frame(v: Value) -> String {
+        format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap())
+    }
+    struct SseLimitMock {
+        marker: String,
+        posted: Arc<std::sync::atomic::AtomicBool>,
+        reset_at: i64,
+    }
+    impl Transport for SseLimitMock {
+        fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            boxed(async move {
+                let account = req
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k == "cookie")
+                    .unwrap()
+                    .1
+                    .clone();
+                if req.method == "DELETE" {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: Box::pin(stream::empty()),
+                    });
+                }
+                if req.url.ends_with("/tool_result") {
+                    self.posted.store(true, Ordering::SeqCst);
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: Box::pin(stream::empty()),
+                    });
+                }
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                if account.contains("sessionKey=a") {
+                    let initial = [
+                        json!({"type":"message_start","message":{"role":"assistant","content":[]}}),
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"read-once","name":"nabu_claudeaccchat:read","integration_name":"nabu_claudeaccchat","input":{}}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"fixture.txt\"}"}}),
+                        json!({"type":"content_block_stop","index":0}),
+                    ]
+                    .into_iter()
+                    .map(|v| Ok(frame(v).into()))
+                    .collect::<Vec<_>>();
+                    let posted = self.posted.clone();
+                    let reset_at = self.reset_at;
+                    let tail = stream::once(async move {
+                        assert!(posted.load(Ordering::SeqCst));
+                        let data: String = [
+                            json!({"type":"message_delta","delta":{"stop_reason":"stop_sequence","stop_sequence":"usage_limit","stop_details":null}}),
+                            json!({"type":"message_limit","message_limit":{"type":"exceeded_limit","windows":{"5h":{"status":"exceeded_limit","resets_at":reset_at,"utilization":1.0}}}}),
+                            json!({"type":"message_stop"}),
+                        ]
+                        .into_iter()
+                        .map(frame)
+                        .collect();
+                        Ok(data.into())
+                    });
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![("content-type".into(), "text/event-stream".into())],
+                        body: Box::pin(stream::iter(initial).chain(tail)),
+                    });
+                }
+                assert!(
+                    body["prompt"].as_str().unwrap().contains(&self.marker),
+                    "next account must receive completed tool result"
+                );
+                let data: String = [
+                    json!({"type":"message_start","message":{"role":"assistant","content":[]}}),
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"RECOVERED"}}),
+                    json!({"type":"content_block_stop","index":0}),
+                    json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+                    json!({"type":"message_stop"}),
+                ]
+                .into_iter()
+                .map(frame)
+                .collect();
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "text/event-stream".into())],
+                    body: Box::pin(stream::once(async move { Ok(data.into()) })),
+                })
+            })
+        }
+    }
+    let root = std::env::temp_dir().join(format!(
+        "nabu-chat-sse-limit-{}",
+        crate::accounts_file::new_key()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let marker = crate::accounts_file::new_key();
+    std::fs::write(root.join("fixture.txt"), &marker).unwrap();
+    let reset_at = chrono::Utc::now().timestamp() + 3600;
+    let mock = Arc::new(SseLimitMock {
+        marker,
+        posted: Arc::default(),
+        reset_at,
+    });
+    let server = crate::Server::with_transport(
+        &root.join("data"),
+        Arc::new(ncore_tokio::HyperTransport::new()),
+        mock,
+    );
+    let a = add_fixture(&server.claudeaccchat, "a", Some(0.9));
+    let b = add_fixture(&server.claudeaccchat, "b", Some(0.8));
+    let Reply::Session(session) = server
+        .handle(Request::SessionCreate {
+            directory: root.to_string_lossy().into_owned(),
+            temporary: false,
+            tools: Some(vec!["read".into()]),
+            chrome: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("missing session")
+    };
+    let mut events = server.subscribe();
+    server
+        .handle(Request::SessionPrompt(Prompt {
+            session_id: session.id.clone(),
+            message_id: "msg_sse_limit".into(),
+            agent: "build".into(),
+            model: ModelRef {
+                provider_id: ID.into(),
+                model_id: "fixture".into(),
+                variant: None,
+                fast: false,
+            },
+            parts: vec![PromptPart::Text {
+                id: "prt_sse_limit".into(),
+                text: "Read fixture.txt and report it".into(),
+            }],
+        }))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                events.recv().await.unwrap(),
+                Event::SessionStatus { session_id, status: SessionStatus::Idle, .. } if session_id == session.id
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let messages = server.sessions.messages(&session.id).unwrap();
+    assert!(
+        messages.iter().any(|m| m
+            .parts
+            .iter()
+            .any(|p| matches!(p, Part::Text(t) if t.text == "RECOVERED"))),
+        "expected RECOVERED on next account: {:?}",
+        messages.iter().map(|m| &m.info).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter(|p| matches!(p, Part::Tool(t) if t.tool == "read" && matches!(t.state, ToolState::Completed { .. })))
+            .count(),
+        1
+    );
+    let list = server.claudeaccchat.list();
+    assert!(matches!(
+        list.iter().find(|acc| acc.email == "a@example.test").unwrap().status,
+        AccountStatus::Limit { .. }
+    ));
+    assert!(matches!(
+        list.iter().find(|acc| acc.email == "b@example.test").unwrap().status,
+        AccountStatus::Work
+    ));
+    assert_eq!(
+        server.claudeaccchat.file.credentials(&a).unwrap().limited_until,
+        Some(reset_at)
+    );
+    assert!(server.claudeaccchat.file.credentials(&b).unwrap().limited_until.is_none());
+    drop(server);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn verification_required_marks_account_error_removes_from_pool_and_survives_periodic_check() {
+    use nabu_protocol::{Part, Prompt, PromptPart, Reply, Request, SessionStatus};
+    fn frame(v: Value) -> String {
+        format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap())
+    }
+    struct VerifyMock;
+    impl Transport for VerifyMock {
+        fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            boxed(async move {
+                if req.url.ends_with("/api/bootstrap") {
+                    let body = json!({
+                        "account": {
+                            "email_address": "a@example.test",
+                            "memberships": [{"organization": {"uuid": "11111111-1111-4111-8111-111111111111", "claude_ai_bootstrap_models_config": [{"model": "claude-test", "name": "Test", "hard_limit": 200000}]}}]
+                        },
+                        "model_selector_config": [{"id": "chat", "models": [{"id": "claude-test"}]}]
+                    });
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![("content-type".into(), "application/json".into())],
+                        body: Box::pin(stream::once(async move { Ok(body.to_string().into()) })),
+                    });
+                }
+                if req.url.contains("/model_selector/chat") {
+                    let body = json!({"models":[{"model":"claude-test","name":"Claude Test","disabled":false}]});
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![("content-type".into(), "application/json".into())],
+                        body: Box::pin(stream::once(async move { Ok(body.to_string().into()) })),
+                    });
+                }
+                if req.url.contains("/usage") {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![("content-type".into(), "application/json".into())],
+                        body: Box::pin(stream::once(async { Ok("{}".into()) })),
+                    });
+                }
+                if req.method == "DELETE" {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: Box::pin(stream::empty()),
+                    });
+                }
+                let account = req
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k == "cookie")
+                    .unwrap()
+                    .1
+                    .clone();
+                if account.contains("sessionKey=a") {
+                    let body = json!({
+                        "type": "error",
+                        "error": {
+                            "type": "permission_error",
+                            "message": "Your account can't receive replies from Claude right now. You can find the next step in the Anthropic Verification Portal: https://portal.anthropic.com/verify?org=test",
+                            "details": {
+                                "capability": "avocado",
+                                "error_code": "verification_required"
+                            }
+                        }
+                    });
+                    return Ok(HttpResponse {
+                        status: 403,
+                        headers: vec![("content-type".into(), "application/json".into())],
+                        body: Box::pin(stream::once(async move { Ok(body.to_string().into()) })),
+                    });
+                }
+                let data: String = [
+                    json!({"type":"message_start","message":{"role":"assistant","content":[]}}),
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"OK_FROM_B"}}),
+                    json!({"type":"content_block_stop","index":0}),
+                    json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+                    json!({"type":"message_stop"}),
+                ]
+                .into_iter()
+                .map(frame)
+                .collect();
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "text/event-stream".into())],
+                    body: Box::pin(stream::once(async move { Ok(data.into()) })),
+                })
+            })
+        }
+    }
+    let root = std::env::temp_dir().join(format!(
+        "nabu-chat-verify-{}",
+        crate::accounts_file::new_key()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let server = crate::Server::with_transport(
+        &root.join("data"),
+        Arc::new(ncore_tokio::HyperTransport::new()),
+        Arc::new(VerifyMock),
+    );
+    add_fixture(&server.claudeaccchat, "a", Some(0.9));
+    add_fixture(&server.claudeaccchat, "b", Some(0.5));
+    let Reply::Session(session) = server
+        .handle(Request::SessionCreate {
+            directory: root.to_string_lossy().into_owned(),
+            temporary: false,
+            tools: Some(vec![]),
+            chrome: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("missing session")
+    };
+    let mut events = server.subscribe();
+    server
+        .handle(Request::SessionPrompt(Prompt {
+            session_id: session.id.clone(),
+            message_id: "msg_verify".into(),
+            agent: "build".into(),
+            model: ModelRef {
+                provider_id: ID.into(),
+                model_id: "fixture".into(),
+                variant: None,
+                fast: false,
+            },
+            parts: vec![PromptPart::Text {
+                id: "prt_verify".into(),
+                text: "Hello".into(),
+            }],
+        }))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                events.recv().await.unwrap(),
+                Event::SessionStatus { session_id, status: SessionStatus::Idle, .. } if session_id == session.id
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let messages = server.sessions.messages(&session.id).unwrap();
+    assert!(
+        messages.iter().any(|m| m
+            .parts
+            .iter()
+            .any(|p| matches!(p, Part::Text(t) if t.text == "OK_FROM_B"))),
+        "expected failover to B: {:?}",
+        messages.iter().map(|m| &m.info).collect::<Vec<_>>()
+    );
+    let acc_a = server
+        .claudeaccchat
+        .list()
+        .into_iter()
+        .find(|acc| acc.email == "a@example.test")
+        .unwrap();
+    assert!(
+        matches!(&acc_a.status, AccountStatus::Error { message } if message.contains("Anthropic Verification Portal")),
+        "expected Error status with verification message, got {:?}",
+        acc_a.status
+    );
+    server.claudeaccchat.check_periodic().await;
+    let acc_a_after_periodic = server
+        .claudeaccchat
+        .list()
+        .into_iter()
+        .find(|acc| acc.email == "a@example.test")
+        .unwrap();
+    assert!(
+        matches!(acc_a_after_periodic.status, AccountStatus::Error { .. }),
+        "periodic check must not clear generation Error"
+    );
+    drop(server);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn server_failover_on_sse_usage_limit_after_partial_text() {
+    use nabu_protocol::{Part, Prompt, PromptPart, Reply, Request, SessionStatus};
+    fn frame(v: Value) -> String {
+        format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap())
+    }
+    struct PartialLimitMock;
+    impl Transport for PartialLimitMock {
+        fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            boxed(async move {
+                if req.method == "DELETE" {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: Box::pin(stream::empty()),
+                    });
+                }
+                let account = req
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k == "cookie")
+                    .unwrap()
+                    .1
+                    .clone();
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                let frames = if account.contains("sessionKey=a") {
+                    vec![
+                        json!({"type":"message_start","message":{"role":"assistant","content":[]}}),
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"PARTIAL_TEXT"}}),
+                        json!({"type":"content_block_stop","index":0}),
+                        json!({"type":"message_delta","delta":{"stop_reason":"stop_sequence","stop_sequence":"usage_limit","stop_details":null}}),
+                        json!({"type":"message_limit","message_limit":{"type":"exceeded_limit","windows":{"5h":{"status":"exceeded_limit","resets_at":chrono::Utc::now().timestamp() + 3600,"utilization":1.0}}}}),
+                        json!({"type":"message_stop"}),
+                    ]
+                } else {
+                    assert!(
+                        body["prompt"].as_str().unwrap().contains("PARTIAL_TEXT"),
+                        "next account must receive partial text in history"
+                    );
+                    vec![
+                        json!({"type":"message_start","message":{"role":"assistant","content":[]}}),
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"CONTINUED"}}),
+                        json!({"type":"content_block_stop","index":0}),
+                        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+                        json!({"type":"message_stop"}),
+                    ]
+                };
+                let data: String = frames.into_iter().map(frame).collect();
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "text/event-stream".into())],
+                    body: Box::pin(stream::once(async move { Ok(data.into()) })),
+                })
+            })
+        }
+    }
+    let root = std::env::temp_dir().join(format!(
+        "nabu-chat-partial-limit-{}",
+        crate::accounts_file::new_key()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let server = crate::Server::with_transport(
+        &root.join("data"),
+        Arc::new(ncore_tokio::HyperTransport::new()),
+        Arc::new(PartialLimitMock),
+    );
+    add_fixture(&server.claudeaccchat, "a", Some(0.9));
+    add_fixture(&server.claudeaccchat, "b", Some(0.8));
+    let Reply::Session(session) = server
+        .handle(Request::SessionCreate {
+            directory: root.to_string_lossy().into_owned(),
+            temporary: false,
+            tools: Some(vec![]),
+            chrome: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("missing session")
+    };
+    let mut events = server.subscribe();
+    server
+        .handle(Request::SessionPrompt(Prompt {
+            session_id: session.id.clone(),
+            message_id: "msg_partial_limit".into(),
+            agent: "build".into(),
+            model: ModelRef {
+                provider_id: ID.into(),
+                model_id: "fixture".into(),
+                variant: None,
+                fast: false,
+            },
+            parts: vec![PromptPart::Text {
+                id: "prt_partial_limit".into(),
+                text: "Continue".into(),
+            }],
+        }))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                events.recv().await.unwrap(),
+                Event::SessionStatus { session_id, status: SessionStatus::Idle, .. } if session_id == session.id
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let messages = server.sessions.messages(&session.id).unwrap();
+    assert!(
+        messages.iter().any(|m| m
+            .parts
+            .iter()
+            .any(|p| matches!(p, Part::Text(t) if t.text == "CONTINUED"))),
+        "expected CONTINUED on next account: {:?}",
+        messages.iter().map(|m| &m.info).collect::<Vec<_>>()
+    );
+    assert!(
+        messages.iter().all(|m| !matches!(&m.info, nabu_protocol::Message::Assistant(a) if a.error.is_some())),
+        "partial message must not carry an error when failover succeeds"
+    );
+    drop(server);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -69,8 +69,8 @@ export function Empty(props: { message: string }) {
   return <div class="settings-empty">{props.message}</div>;
 }
 
-export function FilterField(props: { value: string; placeholder: string; onInput: (value: string) => void }) {
-  return <div class="settings-search">
+export function FilterField(props: { value: string; placeholder: string; onInput: (value: string) => void; class?: string }) {
+  return <div class={`settings-search ${props.class ?? ""}`}>
     <SearchField value={props.value} placeholder={props.placeholder} onInput={props.onInput} />
     <Show when={props.value}><Press label={tr().common.clear} class="settings-search-clear" onClick={() => props.onInput("")}><Glyph name="circle-x" size={16} /></Press></Show>
   </div>;

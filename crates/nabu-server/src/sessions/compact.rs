@@ -160,7 +160,13 @@ impl Sessions {
             cancel,
             &progress,
         )
-        .await?;
+        .await;
+        let summary = match summary {
+            Err(_) if cancel.is_cancelled() => {
+                return self.record_stop(session, source.last, model, model_name, auto_before.is_some());
+            }
+            other => other?,
+        };
         let checkpoint = Checkpoint {
             through: source.through,
             summary,
@@ -170,12 +176,15 @@ impl Sessions {
         if focus.is_empty() && checkpoint.text().len() >= source.text.len() {
             return Err("The summary did not make the context smaller".into());
         }
+        if cancel.is_cancelled() {
+            return self.record_stop(session, source.last, model, model_name, auto_before.is_some());
+        }
         let mut state = self.state.lock().unwrap();
         let doc = state
             .docs
             .get_mut(session)
             .ok_or_else(|| missing(session))?;
-        if cancel.is_cancelled() || doc.messages.last().map(|m| m.info.id()) != Some(&source.last) {
+        if doc.messages.last().map(|m| m.info.id()) != Some(&source.last) {
             return Err("Compaction cancelled".into());
         }
         let mut updated = doc.clone();
@@ -194,6 +203,7 @@ impl Sessions {
             model_name,
             tokens_before,
             tokens_after,
+            stopped: false,
         });
         updated.compact = Some(checkpoint);
         self.store
@@ -205,6 +215,37 @@ impl Sessions {
             session: doc.session.clone(),
         });
         Ok(())
+    }
+}
+
+impl Sessions {
+    /// Keeps a mark where the person stopped a compaction, so the chat shows it after a restart too.
+    fn record_stop(
+        &self,
+        session: &str,
+        after_message_id: String,
+        model: &ModelRef,
+        model_name: String,
+        automatic: bool,
+    ) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap();
+        let doc = state.docs.get_mut(session).ok_or_else(|| missing(session))?;
+        doc.session.compactions.push(SessionCompaction {
+            id: id::ascending("cmp"),
+            after_message_id,
+            time: id::now(),
+            automatic,
+            model: model.clone(),
+            model_name,
+            tokens_before: 0,
+            tokens_after: 0,
+            stopped: true,
+        });
+        self.store.save(doc);
+        self.emit(Event::SessionUpdated {
+            session: doc.session.clone(),
+        });
+        Err("Compaction cancelled".into())
     }
 }
 

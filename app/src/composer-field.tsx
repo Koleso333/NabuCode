@@ -6,7 +6,7 @@ import { Scrollbar, type ScrollbarControl } from "./scrollbar";
 export type FieldControl = { focus: () => void; element: () => HTMLDivElement };
 
 /** Where the caret types a mark: the sign and what follows it, started at the field's start or after a space. */
-type Trigger = { node: Text; start: number; end: number; sign: Mark["sign"]; query: string };
+type Trigger = { node: Text; start: number; end: number; wordEnd: number; sign: Mark["sign"]; query: string };
 
 const lineHeight = 20;
 // The list stands as far above the typed line as it stands above a one-line field
@@ -123,7 +123,9 @@ function findTrigger(root: HTMLElement): Trigger | undefined {
     if (before && !(before instanceof HTMLBRElement) && !(before instanceof Text && /\s$/.test(before.data))) return;
     if (!before && node.parentNode !== root && node.parentNode?.previousSibling) return;
   }
-  return { node, start, end, sign, query: node.data.slice(start + 1, end) };
+  let wordEnd = end;
+  while (wordEnd < node.length && !/\s/.test(node.data[wordEnd])) wordEnd++;
+  return { node, start, end, wordEnd, sign, query: node.data.slice(start + 1, end) };
 }
 
 export function ComposerField(props: {
@@ -215,7 +217,9 @@ export function ComposerField(props: {
     if (!current) return;
     const range = document.createRange();
     range.setStart(current.node, current.start);
-    range.setEnd(current.node, current.end);
+    // A space already after the word goes into the range, so the one the mark brings doesn't double it
+    const spaced = /[ \u00a0]/.test(current.node.data[current.wordEnd] ?? "");
+    range.setEnd(current.node, current.wordEnd + (spaced ? 1 : 0));
     const selection = getSelection()!;
     selection.removeAllRanges();
     selection.addRange(range);

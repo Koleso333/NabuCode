@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack, type JSX } from "solid-js";
+import { createComputed, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack, type JSX } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { render } from "solid-js/web";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
@@ -7,10 +8,10 @@ import { applyTheme, importTheme, previewedTheme, previewTheme, themeIds, type T
 import { tr } from "./i18n";
 import { applyFonts, installFont, loadCatalog } from "./fonts";
 import { preferences, setPreference } from "./preferences";
-import { contextUsage, createDemo, demoContextParts, demoUsage, models, type Project, type Session } from "./data";
+import { contextUsage, createDemo, demoContextParts, demoUsage, models, type Model, type Project, type Session } from "./data";
 import type { Prompt } from "@nabu/protocol";
 import { barFraction, Usage } from "./usage";
-import { entryOf, usageOf, watchProvider } from "./providers";
+import { entryOf, providersLoaded, providersReady, usageOf, watchProvider } from "./providers";
 import { openProviderPage } from "./settings-providers";
 import { chosenEffort, chosenFast, chosenModel, contextOf, effortFor, keyOf, modelRef, pickEffort, pickFast, pickModel } from "./composer-model";
 import { EffortPicker, effortName } from "./effort-picker";
@@ -24,7 +25,7 @@ import { archiveSession, busy as serverBusy, createSession, deleteSession, inter
 import { addProject as addServerProject, listBranches, projectsLoaded, removeProject, renameProject, reorderProjects, samePath, serverProjects, switchBranch } from "./projects";
 import { createReorder } from "./reorder";
 import { Scrollbar, type ScrollbarControl } from "./scrollbar";
-import { isHidden, serverModels } from "./catalog";
+import { isHidden, providerIcon, serverModels } from "./catalog";
 import { history, nextScript } from "./chat/scenarios";
 import { Timeline } from "./chat/timeline";
 import { QuestionDock } from "./chat/question";
@@ -211,7 +212,14 @@ function App() {
   const [openedDiff, setOpenedDiff] = createSignal<OpenedDiff | null>(null);
   const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("general");
   const chatId = () => session()?.id ?? null;
-  const model = createMemo(() => chosenModel(chatId(), availableModels()) ?? models[0]);
+  // No cached list and the providers are not checked yet: the model button waits
+  const modelLoading = () => !demoMode && !availableModels().length && !providersReady();
+  // Shown while the list is empty: nothing from the server yet, or no models at all
+  const noModel = (): Model => ({
+    id: "", name: providersReady() ? tr().composer.noModel : tr().common.loading, provider: { id: "", name: "", icon: providerIcon("") },
+    efforts: [], fast: false, context: 0, images: true,
+  });
+  const model = createMemo(() => chosenModel(chatId(), availableModels()) ?? noModel());
   const effort = () => chosenEffort(chatId(), model());
   const fast = () => chosenFast(chatId(), model());
   const [contextEstimate] = createResource(() => {
@@ -307,13 +315,16 @@ function App() {
     return projectChoices().find(item => samePath(item.path, chosen.path)) ?? chosen;
   });
   // Newest first; subagents' sessions open from their cards, archived ones are not listed
-  const listedSessions = createMemo(() => demoMode ? [...demo().sessions, ...localSessions()] : Object.values(serverSessions)
+  // A row keeps its object while the list reorders, so its spinner is not rebuilt by every server update
+  const [listed, setListed] = createStore<Session[]>([]);
+  createComputed(() => setListed(reconcile(demoMode ? [...demo().sessions, ...localSessions()] : Object.values(serverSessions)
     .filter(item => !item.parentID && !item.time.archived)
     .sort((a, b) => b.time.updated - a.time.updated)
     .map(item => ({
       id: item.id, title: item.title, busy: !!serverBusy[item.id],
       project: projectChoices().find(choice => samePath(choice.path, item.directory)) ?? folderProject(item.directory),
-    })));
+    })), { key: "id" })));
+  const listedSessions = () => listed;
   const recentSessions = createMemo(() => demoMode ? demo().recent : listedSessions().slice(0, recentCount));
   const projectSessions = createMemo(() => listedSessions().filter(entry => projectChoices().some(item => samePath(item.path, entry.project.path))));
   createEffect(() => { if (!demoMode) watchDirectories(projectChoices().map(item => item.path).filter(Boolean)); });
@@ -464,6 +475,9 @@ function App() {
     let target = session();
     setDraft([]);
     try {
+      // A model from the saved list waits for the providers to be checked, and is refused if they no longer offer it
+      await providersLoaded();
+      if (!availableModels().some(item => item.provider.id === ref.providerID && item.id === ref.modelID)) throw new Error(tr().composer.modelGone);
       if (!target) {
         const created = await (panelMode ? createSession("", panelSession()) : createSession(project().path));
         target = { id: created.id, title: created.title, project: project() };
@@ -797,14 +811,12 @@ function App() {
     <SidebarRow title={title} onClick={action} icon={options?.icon} tail={options?.tail} selected={options?.selected?.()} large={options?.large} onContextMenu={options?.onContextMenu} />;
 
   const sessionRow = (item: Session, list: ChatList) => <Show when={renamingChat()?.id === item.id && renamingChat()?.list === list} fallback={
-    row(item.title, () => openSession(item), {
-      selected: () => session()?.id === item.id,
-      tail: <Show when={item.busy || chats[item.id]?.busy}><Ring fraction={.68} size={13} loading /></Show>,
-      onContextMenu: event => {
+    <SidebarRow title={item.title} onClick={() => openSession(item)} selected={session()?.id === item.id}
+      tail={<Show when={item.busy || chats[item.id]?.busy}><Ring fraction={.68} size={13} loading /></Show>}
+      onContextMenu={event => {
         event.preventDefault();
         setContextMenu({ x: event.clientX, y: event.clientY, chat: item, list });
-      },
-    })}>
+      }} />}>
     <ChatNameField title={item.title} onDone={title => renameChat(item, title)} />
   </Show>;
   const section = (title: string, expanded: boolean, toggle: () => void, add = false) =>
@@ -956,7 +968,7 @@ function App() {
       <Show when={panel() === "usage" && hasUsage()}><div class="popup-anchor usage-anchor"><Usage bars={usageBars()} context={context()} onOpen={providerPage()} loadParts={contextParts()} /></div></Show>
       <div class="composer-controls">
         <div class="controls-left">
-          <Press label={tr().composer.model(shownModel().name)} class="model-trigger" panelTrigger="model" selected={panel() === "model"} onClick={agentChat() ? undefined : () => togglePanel("model")}><Glyph name={shownModel().provider.icon} size={17} /><span class="truncate">{shownModel().name}</span></Press>
+          <Press label={tr().composer.model(shownModel().name)} class={`model-trigger ${modelLoading() ? "loading" : ""}`} panelTrigger="model" selected={panel() === "model"} onClick={agentChat() || modelLoading() ? undefined : () => togglePanel("model")}><Glyph name={shownModel().provider.icon} size={17} /><span class="truncate">{shownModel().name}</span></Press>
           <Show when={effort()}>{level => <>
             <Dot />
             <Press label={tr().composer.effort(effortName(level()))} class="effort-trigger" panelTrigger="effort" selected={panel() === "effort"}

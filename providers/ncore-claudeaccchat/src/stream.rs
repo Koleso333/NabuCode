@@ -3,12 +3,12 @@ use crate::protocol::{INTEGRATION, LIMIT, err, frame};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use ncore::core::SseParser;
-use ncore::rt::BoxStream;
-use ncore::{HttpResponse, TransportError};
+use ncore::rt::{BoxStream, Clock, Spawner};
+use ncore::{HttpResponse, Transport, TransportError};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(crate) enum Slot {
     Busy,
@@ -32,7 +32,7 @@ pub(crate) struct Session {
     pub uploads: HashMap<String, String>,
     pub limits: Arc<Mutex<Option<Value>>>,
     pub touched: Instant,
-    body: Option<BoxStream<'static, Result<Bytes, TransportError>>>,
+    pub body: Option<BoxStream<'static, Result<Bytes, TransportError>>>,
     parser: SseParser,
     events: VecDeque<Value>,
     unfinished: usize,
@@ -103,28 +103,77 @@ impl Session {
     }
 }
 
+pub(crate) struct ToolWatch {
+    pub net: Arc<dyn Transport>,
+    pub clock: Arc<dyn Clock>,
+    pub spawner: Arc<dyn Spawner>,
+    pub timeout: Duration,
+}
+
 pub(crate) struct Lease {
     slots: Arc<Mutex<HashMap<String, Slot>>>,
     key: String,
     pub state: Option<Session>,
+    tool_watch: Option<ToolWatch>,
 }
 
 impl Lease {
-    pub fn new(slots: Arc<Mutex<HashMap<String, Slot>>>, key: String, state: Session) -> Self {
+    pub fn new(
+        slots: Arc<Mutex<HashMap<String, Slot>>>,
+        key: String,
+        state: Session,
+        tool_watch: Option<ToolWatch>,
+    ) -> Self {
         Self {
             slots,
             key,
             state: Some(state),
+            tool_watch,
         }
     }
     fn commit(&mut self, expected: Vec<Value>) {
         let mut state = self.state.take().unwrap();
         state.expected = crate::protocol::content(&json!(expected));
         state.touched = Instant::now();
+        let watch = if state.pending.is_some() {
+            state
+                .conversation
+                .clone()
+                .zip(self.tool_watch.take())
+                .filter(|(_, w)| w.timeout > Duration::ZERO)
+        } else {
+            None
+        };
         self.slots
             .lock()
             .unwrap()
             .insert(self.key.clone(), Slot::Ready(Box::new(state)));
+        if let Some((conversation, watch)) = watch {
+            let slots = self.slots.clone();
+            let key = self.key.clone();
+            watch.spawner.spawn(Box::pin(async move {
+                watch.clock.sleep(watch.timeout).await;
+                let target = {
+                    let mut slots = slots.lock().unwrap();
+                    match slots.get_mut(&key) {
+                        Some(Slot::Ready(session))
+                            if session.pending.is_some()
+                                && session.conversation.as_deref() == Some(conversation.as_str())
+                                && session.touched.elapsed() >= watch.timeout =>
+                        {
+                            session.body = None;
+                            let conv = session.conversation.take();
+                            let creds = session.credentials.clone();
+                            conv.map(|c| (c, creds))
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some((conv, creds)) = target {
+                    let _ = crate::delete_conversation(watch.net.as_ref(), &creds, &conv).await;
+                }
+            }));
+        }
     }
 }
 
@@ -193,6 +242,7 @@ struct Step {
     partial: HashMap<usize, String>,
     done: bool,
     failed: bool,
+    limit_reached: bool,
     stop: String,
 }
 
@@ -206,8 +256,11 @@ impl Step {
         let upstream = event["index"].as_u64().unwrap_or(0);
         match event["type"].as_str().unwrap_or("") {
             "message_limit" => {
-                *self.lease.state.as_ref().unwrap().limits.lock().unwrap() =
-                    Some(event["message_limit"].clone());
+                let limit = &event["message_limit"];
+                *self.lease.state.as_ref().unwrap().limits.lock().unwrap() = Some(limit.clone());
+                if limit["type"].as_str() == Some("exceeded_limit") {
+                    self.limit_reached = true;
+                }
             }
             "error" => {
                 self.output
@@ -315,12 +368,24 @@ impl Step {
                 if let Some(reason) = event["delta"]["stop_reason"].as_str() {
                     self.stop = reason.into();
                 }
+                if event["delta"]["stop_sequence"].as_str() == Some("usage_limit") {
+                    self.limit_reached = true;
+                }
             }
             "message_stop" => {
                 if !self.indexes.is_empty() {
                     return Err(err("Claude Chat ended with incomplete content blocks"));
                 }
                 self.lease.state.as_mut().unwrap().body = None;
+                if self.limit_reached {
+                    self.output.push_back(frame(crate::protocol::generation_error(
+                        Some(429),
+                        &json!({"error":{"type":"rate_limit_error"}}),
+                    )));
+                    self.done = true;
+                    self.failed = true;
+                    return Ok(());
+                }
                 let reason = self.stop.clone();
                 self.finish(&reason);
             }
@@ -342,6 +407,7 @@ pub(crate) fn response(lease: Lease) -> HttpResponse {
         partial: HashMap::new(),
         done: false,
         failed: false,
+        limit_reached: false,
         stop: "end_turn".into(),
     };
     let body = stream::unfold(Some(state), |state| async move {

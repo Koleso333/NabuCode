@@ -1,6 +1,6 @@
 import { batch } from "solid-js";
 import { createStore, produce, reconcile } from "solid-js/store";
-import type { AssistantMessage, FilePart, SessionStatus, Message as WireMessage, MessageWithParts, ModelRef, Part as WirePart, Prompt, QuestionRequest, Session as WireSession } from "@nabu/protocol";
+import type { AssistantMessage, CompactionPhase, FilePart, SessionStatus, Message as WireMessage, MessageWithParts, ModelRef, Part as WirePart, Prompt, QuestionRequest, Session as WireSession } from "@nabu/protocol";
 import { fileUrl, onConnected, onServerEvent, request, uploadFile } from "../server";
 import { iconOf } from "../attachments";
 import { markOf, piecesOf, plainText, promptParts, type Piece } from "../marks";
@@ -12,9 +12,12 @@ const pageSize = 30;
 type Sessions = Record<string, WireSession>;
 const [sessions, setSessions] = createStore<Sessions>({});
 const [busy, setBusy] = createStore<Record<string, boolean>>({});
+const [compacting, setCompacting] = createStore<Record<string, CompactionPhase | undefined>>({});
 /** Messages sent while their session answers, oldest first. */
 const [queues, setQueues] = createStore<Record<string, Prompt[]>>({});
-export { sessions, busy, queues };
+export { sessions, busy, queues, compacting };
+
+export const compactionsOf = (id: string) => sessions[id]?.compactions ?? [];
 
 const loaded = new Set<string>();
 let directories: string[] = [];
@@ -47,7 +50,7 @@ async function loadDirectory(directory: string) {
       for (const [id, session] of Object.entries(all)) if (session.directory === directory) delete all[id];
       for (const session of list) all[session.id] = session;
     }));
-    for (const session of list) markBusy(session.id, !!statuses[session.id] && statuses[session.id].type !== "idle");
+    for (const session of list) markStatus(session.id, statuses[session.id] ?? { type: "idle" });
     for (const question of questions) showQuestion(question);
   });
 }
@@ -167,6 +170,11 @@ function markBusy(id: string, value: boolean) {
   if (chats[id]) setChat(id, { busy: value });
 }
 
+function markStatus(id: string, status: SessionStatus) {
+  markBusy(id, status.type !== "idle");
+  setCompacting(id, status.type === "busy" ? status.compaction : undefined);
+}
+
 function showQuestion(question: QuestionRequest) {
   if (!chats[question.sessionID]) return;
   const part = chats[question.sessionID].messages.flatMap(message => message.parts).find(item => item.type === "tool" && item.callId === question.tool.callID);
@@ -251,7 +259,7 @@ function updatePart(sessionId: string, messageId: string, part: WirePart) {
   // The agent card opens the subagent's chat, which takes its name and type from the call
   if (converted.type === "tool" && converted.tool === "agent" && typeof converted.state.metadata?.sessionId === "string") {
     const input = converted.state.input;
-    ensureChat(converted.state.metadata.sessionId, String(input.description ?? ""), { parentId: sessionId, agent: input.subagent_type });
+    ensureChat(converted.state.metadata.sessionId, String(input.description ?? ""), { parentId: sessionId, agent: input.subagent_type, busy: !!busy[converted.state.metadata.sessionId] });
   }
 }
 
@@ -265,7 +273,7 @@ onServerEvent(event => {
       setSessions(produce(all => { delete all[event.session.id]; }));
       break;
     case "sessionStatus":
-      markBusy(event.sessionID, event.status.type !== "idle");
+      markStatus(event.sessionID, event.status);
       break;
     case "messageUpdated": {
       const id = event.message.sessionID;

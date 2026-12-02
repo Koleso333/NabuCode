@@ -240,6 +240,9 @@ impl Server {
                 Ok(Reply::Done(Done {}))
             },
             Request::ProviderRemove { provider, email, id } => self.remove(&provider, Some(&email), id.as_deref()),
+            Request::ProviderSetAccountEnabled { provider, email, id, enabled } => {
+                self.set_account_enabled(&provider, &email, id.as_deref(), enabled)
+            }
             Request::ProviderRemoveAll { provider } => self.remove(&provider, None, None),
             Request::ProviderCheckAll { provider } => self.check_all(&provider),
             Request::HiddenModels => Ok(self.hidden_models()),

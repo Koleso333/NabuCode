@@ -103,6 +103,7 @@ impl DeepAIAccounts {
                 max_credits: entry.report.max_credits,
                 tier: entry.report.tier.clone(),
                 status: entry.report.status.clone(),
+                enabled: self.file.enabled(&entry.key),
             })
             .collect()
     }
@@ -114,6 +115,7 @@ impl DeepAIAccounts {
                 .unwrap()
                 .entries
                 .iter()
+                .filter(|entry| self.file.enabled(&entry.key))
                 .filter_map(|entry| entry.report.credits.as_ref()),
         )
     }
@@ -122,7 +124,7 @@ impl DeepAIAccounts {
         let state = self.state.lock().unwrap();
         let mut models: Vec<Model> = vec![];
         for entry in &state.entries {
-            if matches!(entry.report.status, AccountStatus::Error { .. }) {
+            if matches!(entry.report.status, AccountStatus::Error { .. }) || !self.file.enabled(&entry.key) {
                 continue;
             }
             for model in &entry.report.models {
@@ -186,7 +188,7 @@ impl DeepAIAccounts {
                     }
                 };
             match this.accept_login(generation, account) {
-                Ok(()) => this.check(false).await,
+                Ok(()) => this.check(false, None).await,
                 Err(message) => this.login_failed(generation, &message),
             }
         }));
@@ -294,21 +296,46 @@ impl DeepAIAccounts {
         Ok(())
     }
 
+    pub fn set_enabled(self: &Arc<Self>, label: &str, id: Option<&str>, enabled: bool) {
+        let key = {
+            let mut state = self.state.lock().unwrap();
+            let key = state
+                .entries
+                .iter()
+                .find(|entry| id.map_or_else(|| entry.label == label, |id| entry.key == id))
+                .map(|entry| entry.key.clone());
+            if let Some(key) = &key
+                && !enabled
+            {
+                state.sessions.retain(|_, account| account != key);
+            }
+            key
+        };
+        let Some(key) = key else { return };
+        let due = self.file.set_enabled(&key, enabled);
+        self.changed(true);
+        if due {
+            let this = self.clone();
+            tokio::spawn(async move { this.check(true, Some(&key)).await });
+        }
+    }
+
     pub async fn check_all(&self) {
-        self.check(true).await;
+        self.check(true, None).await;
     }
 
     pub async fn check_limited(&self) {
-        self.check(false).await;
+        self.check(false, None).await;
     }
 
-    async fn check(&self, reset_blocks: bool) {
+    async fn check(&self, reset_blocks: bool, only: Option<&str>) {
         let _checking = self.checking.lock().await;
         let entries = {
             let mut state = self.state.lock().unwrap();
             state
                 .entries
                 .iter_mut()
+                .filter(|entry| self.file.enabled(&entry.key) && only.is_none_or(|key| key == entry.key))
                 .map(|entry| {
                     entry.report.status = AccountStatus::Checking;
                     (entry.key.clone(), entry.plugin.clone())
@@ -346,6 +373,7 @@ impl DeepAIAccounts {
             .unwrap()
             .entries
             .iter()
+            .filter(|entry| self.file.enabled(&entry.key))
             .map(|entry| (entry.key.clone(), entry.plugin.clone()))
             .collect::<Vec<_>>();
         join_all(entries.into_iter().map(|(key, plugin)| async move {
@@ -377,7 +405,8 @@ impl DeepAIAccounts {
     ) -> Result<Route, String> {
         let mut state = self.state.lock().unwrap();
         let usable = |entry: &&Entry| {
-            entry.report.enabled
+            self.file.enabled(&entry.key)
+                && entry.report.enabled
                 && matches!(
                     entry.report.status,
                     AccountStatus::Work | AccountStatus::Checking

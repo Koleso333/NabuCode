@@ -7,7 +7,7 @@ use ncore::{
     Tools, Transport, TransportError,
 };
 use ncore_claudeaccchat::{ClaudeAccChat, Credentials, MemoryStore};
-use ncore_tokio::TokioClock;
+use ncore_tokio::{TokioClock, TokioSpawner};
 use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
@@ -578,4 +578,484 @@ async fn quota_refusals_remain_provider_errors_for_host_routing() {
         );
         plugin.close_session("quota-error").await.unwrap();
     }
+}
+
+struct DelayedAdder;
+impl Tools for DelayedAdder {
+    fn definitions(&self) -> Vec<ToolDef> {
+        definitions()
+    }
+    fn call<'a>(
+        &'a self,
+        call: &'a ncore::core::ir::ToolCall,
+        cancel: &'a CancelToken,
+    ) -> BoxFuture<'a, ToolResult> {
+        boxed(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            Adder.call(call, cancel).await
+        })
+    }
+}
+#[tokio::test]
+async fn native_tool_can_run_longer_than_session_idle_timeout() {
+    let mock = Arc::new(Mock {
+        tools: true,
+        ..Default::default()
+    });
+    let plugin = Arc::new(ClaudeAccChat::with_config(
+        Arc::new(MemoryStore::new(credentials())),
+        mock.clone(),
+        ncore_claudeaccchat::Config {
+            session_idle: std::time::Duration::from_millis(5),
+            ..Default::default()
+        },
+    ));
+    let endpoint = ClaudeAccChat::endpoint().with_plugin(plugin.clone());
+    let core = Core::builder(mock.clone()).build();
+    let tools = DelayedAdder;
+    let agent = Agent::new(&core, &endpoint, Arc::new(TokioClock)).tools(&tools);
+    let mut run = agent.run(
+        request(false),
+        RunOptions {
+            generate: options("long-tool"),
+            restart_streams: false,
+            ..Default::default()
+        },
+    );
+    let mut done = None;
+    while let Some(event) = run.next().await {
+        if let ncore::LoopEvent::Done(out) = event {
+            done = Some(out);
+        }
+    }
+    let done = done.unwrap();
+    assert!(matches!(done.stop, RunStop::Finished(_)), "{:?}", done.stop);
+    assert_eq!(done.steps, 2);
+    assert!(mock.posted.load(Ordering::SeqCst));
+    assert_eq!(
+        mock.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.ends_with("/completion2"))
+            .count(),
+        1
+    );
+    plugin.close_session("long-tool").await.unwrap();
+}
+#[tokio::test]
+async fn completed_idle_conversation_still_expires() {
+    let mock = Arc::new(Mock::default());
+    let plugin = Arc::new(ClaudeAccChat::with_config(
+        Arc::new(MemoryStore::new(credentials())),
+        mock.clone(),
+        ncore_claudeaccchat::Config {
+            session_idle: std::time::Duration::from_millis(5),
+            ..Default::default()
+        },
+    ));
+    let endpoint = ClaudeAccChat::endpoint().with_plugin(plugin.clone());
+    let core = Core::builder(mock.clone()).build();
+    let mut req = request(false);
+    let mut generation = core
+        .generate(&endpoint, &req, &options("idle"), &CancelToken::new())
+        .await
+        .unwrap();
+    let mut acc = Accumulator::new();
+    while let Some(event) = generation.next().await {
+        acc.push(&event.unwrap());
+    }
+    let response = generation.take_response().unwrap_or_else(|| acc.finish());
+    req.messages
+        .push(Message::new(Role::Assistant, response.content));
+    req.messages
+        .push(Message::new(Role::User, vec![Block::text("Continue")]));
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    let error = match core
+        .generate(&endpoint, &req, &options("idle"), &CancelToken::new())
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("idle conversation should expire"),
+    };
+    assert!(error.to_string().contains("session expired"));
+    assert_eq!(mock.seen.lock().unwrap().len(), 1);
+    plugin.close_session("idle").await.unwrap();
+}
+
+#[tokio::test]
+async fn sse_usage_limit_after_tool_result_emits_rate_limit_error() {
+    struct LimitAfterToolMock {
+        posted: Arc<AtomicBool>,
+    }
+    impl Transport for LimitAfterToolMock {
+        fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            boxed(async move {
+                if req.url.ends_with("/tool_result") {
+                    self.posted.store(true, Ordering::SeqCst);
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: Box::pin(stream::empty()),
+                    });
+                }
+                if req.method == "DELETE" {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: Box::pin(stream::empty()),
+                    });
+                }
+                let mut initial = frame(start());
+                for v in [
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"nabu_claudeaccchat:add","id":"toolu_fixture","input":{},"integration_name":"nabu_claudeaccchat"}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"a\":17,\"b\":25}"}}),
+                    json!({"type":"content_block_stop","index":0}),
+                ] {
+                    initial.push_str(&frame(v));
+                }
+                let posted = self.posted.clone();
+                let tail: String = [
+                    json!({"type":"message_delta","delta":{"stop_reason":"stop_sequence","stop_sequence":"usage_limit","stop_details":null}}),
+                    json!({"type":"message_limit","message_limit":{"type":"exceeded_limit","windows":{"5h":{"status":"exceeded_limit","resets_at":1796170800,"utilization":1.0}}}}),
+                    json!({"type":"message_stop"}),
+                ]
+                .into_iter()
+                .map(frame)
+                .collect();
+                let body = stream::once(async move { Ok(Bytes::from(initial)) }).chain(
+                    stream::once(async move {
+                        assert!(posted.load(Ordering::SeqCst));
+                        Ok(Bytes::from(tail))
+                    }),
+                );
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "text/event-stream".into())],
+                    body: Box::pin(body),
+                })
+            })
+        }
+    }
+    let mock = Arc::new(LimitAfterToolMock {
+        posted: Arc::default(),
+    });
+    let plugin = Arc::new(ClaudeAccChat::new(
+        Arc::new(MemoryStore::new(credentials())),
+        mock.clone(),
+    ));
+    let endpoint = ClaudeAccChat::endpoint().with_plugin(plugin.clone());
+    let core = Core::builder(mock).build();
+    let tools = Adder;
+    let agent = Agent::new(&core, &endpoint, Arc::new(TokioClock)).tools(&tools);
+    let mut run = agent.run(
+        request(false),
+        RunOptions {
+            generate: options("sse-limit"),
+            restart_streams: false,
+            ..Default::default()
+        },
+    );
+    let mut done = None;
+    while let Some(event) = run.next().await {
+        if let ncore::LoopEvent::Done(out) = event {
+            done = Some(out);
+        }
+    }
+    let done = done.unwrap();
+    assert!(
+        matches!(
+            &done.stop,
+            RunStop::Failed(ncore::Error::Provider(e)) if e.kind == ncore::core::ErrorKind::RateLimited
+        ),
+        "expected RateLimited, got {:?}",
+        done.stop
+    );
+    assert_eq!(
+        plugin.message_limits().unwrap()["type"],
+        json!("exceeded_limit")
+    );
+    plugin.close_session("sse-limit").await.unwrap();
+}
+
+#[tokio::test]
+async fn long_tool_closes_conversation_at_timeout_and_replays_result() {
+    struct TimeoutMock {
+        seen: Mutex<Vec<HttpRequest>>,
+        deleted: Arc<AtomicBool>,
+        completions: Mutex<Vec<Value>>,
+    }
+    impl Transport for TimeoutMock {
+        fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            self.seen.lock().unwrap().push(req.clone());
+            boxed(async move {
+                if req.method == "DELETE" {
+                    self.deleted.store(true, Ordering::SeqCst);
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: Box::pin(stream::empty()),
+                    });
+                }
+                assert!(
+                    !req.url.ends_with("/tool_result"),
+                    "expired tool must replay via completion2 instead of /tool_result"
+                );
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                self.completions.lock().unwrap().push(body.clone());
+                let count = self.completions.lock().unwrap().len();
+                let mut data = frame(start());
+                if count == 1 {
+                    for v in [
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"nabu_claudeaccchat:add","id":"toolu_fixture","input":{},"integration_name":"nabu_claudeaccchat"}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"a\":17,\"b\":25}"}}),
+                        json!({"type":"content_block_stop","index":0}),
+                    ] {
+                        data.push_str(&frame(v));
+                    }
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![("content-type".into(), "text/event-stream".into())],
+                        body: Box::pin(
+                            stream::once(async move { Ok(Bytes::from(data)) })
+                                .chain(stream::pending()),
+                        ),
+                    });
+                }
+                assert!(body["prompt"].as_str().unwrap().contains("42"));
+                data.push_str(&text_end("42"));
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "text/event-stream".into())],
+                    body: Box::pin(stream::once(async move { Ok(Bytes::from(data)) })),
+                })
+            })
+        }
+    }
+    struct SlowAdder {
+        deleted: Arc<AtomicBool>,
+        saw_deleted_during_tool: Arc<AtomicBool>,
+    }
+    impl Tools for SlowAdder {
+        fn definitions(&self) -> Vec<ToolDef> {
+            definitions()
+        }
+        fn call<'a>(
+            &'a self,
+            call: &'a ncore::core::ir::ToolCall,
+            cancel: &'a CancelToken,
+        ) -> BoxFuture<'a, ToolResult> {
+            boxed(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+                self.saw_deleted_during_tool
+                    .store(self.deleted.load(Ordering::SeqCst), Ordering::SeqCst);
+                Adder.call(call, cancel).await
+            })
+        }
+    }
+    let deleted = Arc::new(AtomicBool::new(false));
+    let saw_deleted_during_tool = Arc::new(AtomicBool::new(false));
+    let mock = Arc::new(TimeoutMock {
+        seen: Mutex::default(),
+        deleted: deleted.clone(),
+        completions: Mutex::default(),
+    });
+    let plugin = Arc::new(
+        ClaudeAccChat::with_config(
+            Arc::new(MemoryStore::new(credentials())),
+            mock.clone(),
+            ncore_claudeaccchat::Config {
+                replay_history: true,
+                tool_timeout: std::time::Duration::from_millis(25),
+                ..Default::default()
+            },
+        )
+        .with_runtime(Arc::new(TokioClock), Arc::new(TokioSpawner)),
+    );
+    let endpoint = ClaudeAccChat::endpoint().with_plugin(plugin.clone());
+    let core = Core::builder(mock.clone()).build();
+    let tools = SlowAdder {
+        deleted,
+        saw_deleted_during_tool: saw_deleted_during_tool.clone(),
+    };
+    let agent = Agent::new(&core, &endpoint, Arc::new(TokioClock)).tools(&tools);
+    let mut run = agent.run(
+        request(false),
+        RunOptions {
+            generate: options("slow-tool"),
+            restart_streams: false,
+            ..Default::default()
+        },
+    );
+    let mut done = None;
+    while let Some(event) = run.next().await {
+        if let ncore::LoopEvent::Done(out) = event {
+            done = Some(out);
+        }
+    }
+    let done = done.unwrap();
+    assert!(matches!(done.stop, RunStop::Finished(_)), "{:?}", done.stop);
+    assert!(
+        saw_deleted_during_tool.load(Ordering::SeqCst),
+        "claude.ai conversation must be closed while tool is still running"
+    );
+    assert_eq!(mock.completions.lock().unwrap().len(), 2);
+    plugin.close_session("slow-tool").await.unwrap();
+}
+
+#[tokio::test]
+async fn side_channel_absent_404_migrates_tool_result_to_new_conversation() {
+    struct SideChannelMock {
+        completions: Mutex<Vec<Value>>,
+        tool_posts: Mutex<usize>,
+    }
+    impl Transport for SideChannelMock {
+        fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            boxed(async move {
+                if req.method == "DELETE" {
+                    return Ok(HttpResponse {
+                        status: 404,
+                        headers: vec![],
+                        body: Box::pin(stream::empty()),
+                    });
+                }
+                if req.url.ends_with("/tool_result") {
+                    *self.tool_posts.lock().unwrap() += 1;
+                    let body = json!({
+                        "type": "error",
+                        "error": {
+                            "type": "not_found_error",
+                            "message": "Tool result could not be submitted. The request may have expired or the connection was interrupted.",
+                            "details": {
+                                "error_visibility": "user_facing",
+                                "error_code": "side_channel_waiting_key_absent"
+                            }
+                        }
+                    });
+                    return Ok(HttpResponse {
+                        status: 404,
+                        headers: vec![("content-type".into(), "application/json".into())],
+                        body: Box::pin(stream::once(async move {
+                            Ok(Bytes::from(body.to_string()))
+                        })),
+                    });
+                }
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                self.completions.lock().unwrap().push(body.clone());
+                let count = self.completions.lock().unwrap().len();
+                let mut data = frame(start());
+                if count == 1 {
+                    for v in [
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"nabu_claudeaccchat:add","id":"toolu_fixture","input":{},"integration_name":"nabu_claudeaccchat"}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"a\":17,\"b\":25}"}}),
+                        json!({"type":"content_block_stop","index":0}),
+                    ] {
+                        data.push_str(&frame(v));
+                    }
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![("content-type".into(), "text/event-stream".into())],
+                        body: Box::pin(
+                            stream::once(async move { Ok(Bytes::from(data)) })
+                                .chain(stream::pending()),
+                        ),
+                    });
+                }
+                assert!(body["prompt"].as_str().unwrap().contains("42"));
+                data.push_str(&text_end("42"));
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "text/event-stream".into())],
+                    body: Box::pin(stream::once(async move { Ok(Bytes::from(data)) })),
+                })
+            })
+        }
+    }
+    let mock = Arc::new(SideChannelMock {
+        completions: Mutex::default(),
+        tool_posts: Mutex::default(),
+    });
+    let plugin = Arc::new(ClaudeAccChat::with_config(
+        Arc::new(MemoryStore::new(credentials())),
+        mock.clone(),
+        ncore_claudeaccchat::Config {
+            replay_history: true,
+            ..Default::default()
+        },
+    ));
+    let endpoint = ClaudeAccChat::endpoint().with_plugin(plugin.clone());
+    let core = Core::builder(mock.clone()).build();
+    let tools = Adder;
+    let agent = Agent::new(&core, &endpoint, Arc::new(TokioClock)).tools(&tools);
+    let mut run = agent.run(
+        request(false),
+        RunOptions {
+            generate: options("side-channel"),
+            restart_streams: false,
+            ..Default::default()
+        },
+    );
+    let mut done = None;
+    while let Some(event) = run.next().await {
+        if let ncore::LoopEvent::Done(out) = event {
+            done = Some(out);
+        }
+    }
+    let done = done.unwrap();
+    assert!(matches!(done.stop, RunStop::Finished(_)), "{:?}", done.stop);
+    assert_eq!(*mock.tool_posts.lock().unwrap(), 1);
+    assert_eq!(mock.completions.lock().unwrap().len(), 2);
+    plugin.close_session("side-channel").await.unwrap();
+}
+
+#[tokio::test]
+async fn upstream_error_message_is_preserved_in_provider_error() {
+    struct VerifyMock;
+    impl Transport for VerifyMock {
+        fn send(&self, _req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            boxed(async move {
+                let body = json!({
+                    "type": "error",
+                    "error": {
+                        "type": "permission_error",
+                        "message": "Your account can't receive replies from Claude right now. You can find the next step in the Anthropic Verification Portal: https://portal.anthropic.com/verify?org=test",
+                        "details": {
+                            "capability": "avocado",
+                            "error_code": "verification_required"
+                        }
+                    }
+                });
+                Ok(HttpResponse {
+                    status: 403,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body: Box::pin(stream::once(async move {
+                        Ok(Bytes::from(body.to_string()))
+                    })),
+                })
+            })
+        }
+    }
+    let mock = Arc::new(VerifyMock);
+    let plugin = Arc::new(ClaudeAccChat::new(
+        Arc::new(MemoryStore::new(credentials())),
+        mock.clone(),
+    ));
+    let endpoint = ClaudeAccChat::endpoint().with_plugin(plugin.clone());
+    let core = Core::builder(mock).build();
+    let err = match core
+        .generate(&endpoint, &request(false), &options("verify"), &CancelToken::new())
+        .await
+    {
+        Err(err) => err,
+        Ok(_) => panic!("expected 403 error"),
+    };
+    assert!(
+        matches!(
+            &err,
+            ncore::Error::Provider(p)
+                if p.kind == ncore::core::ErrorKind::PermissionDenied
+                    && p.message.contains("Anthropic Verification Portal")
+        ),
+        "unexpected error: {err:?}"
+    );
 }

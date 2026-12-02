@@ -48,6 +48,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
+    /// Turns one account or key off: it stays saved but is neither used nor checked.
+    ProviderSetAccountEnabled {
+        provider: String,
+        email: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        enabled: bool,
+    },
     ProviderRemoveAll { provider: String },
     ProviderCheckAll { provider: String },
     /// Models switched off in the models list: still usable, just not offered.
@@ -586,6 +594,9 @@ pub struct ProviderEntry {
     /// Accounts or keys added; a custom provider counts as one.
     pub accounts: usize,
     pub enabled: bool,
+    /// Every turned-on account or key ended with an error.
+    #[serde(default)]
+    pub failed: bool,
 }
 
 /// What a usage bar counts.
@@ -760,6 +771,8 @@ pub struct Account {
     /// Plan: `free`, `pro`, `ultra`, `max`, ...; `None` until checked.
     pub tier: Option<String>,
     pub status: AccountStatus,
+    #[serde(default = "yes")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -841,6 +854,9 @@ pub struct SessionCompaction {
     pub model_name: String,
     pub tokens_before: u64,
     pub tokens_after: u64,
+    /// The person stopped it before it finished: no tokens were saved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 /// Times are Unix milliseconds.

@@ -68,7 +68,7 @@ pub async fn check(net: &Arc<HyperTransport>, account: &Account, probe: bool) ->
         }
     }
     if probe {
-        report.status = probe_account(net, account, &report.models).await;
+        report.status = probe_account(net, account, &report.models, &report.quota).await;
     }
     report
 }
@@ -115,10 +115,22 @@ async fn fetch_models(
     Err(last)
 }
 
+/// A 429 with quota left in the model's family is a temporary rate limit, not an exhausted account.
+fn has_quota(models: &[Model], quota: &[Quota], model: &str) -> bool {
+    let Some(family) = models.iter().find(|m| m.id == model).map(|m| &m.family) else {
+        return false;
+    };
+    quota
+        .iter()
+        .find(|q| &q.family == family)
+        .is_some_and(|q| q.remaining > 0.0)
+}
+
 async fn probe_account(
     net: &Arc<HyperTransport>,
     account: &Account,
     models: &[Model],
+    quota: &[Quota],
 ) -> AccountStatus {
     let Some(model) = PROBE_MODELS
         .iter()
@@ -175,6 +187,9 @@ async fn probe_account(
     let error = ProviderError::parse(Format::Gemini, Some(resp.status), bytes);
     let message = format!("HTTP {}: {}", resp.status, error.message.trim());
     if resp.status == 429 {
+        if has_quota(models, quota, &model) {
+            return AccountStatus::Work;
+        }
         AccountStatus::Limit { message }
     } else {
         AccountStatus::Error { message }

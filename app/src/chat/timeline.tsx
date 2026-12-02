@@ -9,10 +9,12 @@ import { agentColor, agentName, changedFiles, Collapse, diffTotal, CopyButton, F
 import { DiffCounts } from "./diff";
 import { AttachmentTile } from "../attachments";
 import { ContextGroup, RetryReason, RetryTitle, StepsGroup, type Item } from "./steps";
-import { loadOlder } from "./remote";
+import { loadOlder, compacting, compactionsOf } from "./remote";
+import { tokenCount } from "../usage";
+import type { SessionCompaction } from "@nabu/protocol";
 import { markText, piecesOf } from "../marks";
 
-type Group = { key: string; kind: "part" | "context" | "steps"; items: Item[] };
+type Group = { key: string; kind: "part" | "context" | "steps" | "compaction"; items: Item[]; record?: SessionCompaction };
 type Turn = { user: Message; assistants: Message[] };
 
 const contextTools = new Set(["read", "glob", "grep", "list"]);
@@ -20,8 +22,9 @@ const isStep = (part: Part) => part.type === "reasoning" || part.type === "retry
 const isContext = (part: Part) => part.type === "tool" && contextTools.has(part.tool) && part.state.status !== "error";
 const sameKeys = (a: string[], b: string[]) => a.length === b.length && a.every((key, index) => key === b[index]);
 
-// Reads only ids, kinds and statuses: streamed text never regroups the turn
+// Reads ids, kinds and statuses, and whether a text is empty: streamed text regroups the turn only once, when it starts
 function visible(part: Part) {
+  if (part.type === "text" && !part.text.trim()) return false;
   if (part.type === "reasoning") return preferences.chat.reasoning;
   if (part.type === "tool" && part.tool === "ask") return part.state.status !== "running" && part.state.status !== "pending";
   return true;
@@ -89,6 +92,7 @@ function ReasoningView(props: { part: TextPart; live: boolean }) {
 
 function GroupView(props: { group: Accessor<Group | undefined>; busy: boolean; meta?: string; interrupted?: boolean; onOpen: (chatId: string) => void }) {
   return <Show when={props.group()}>{group => <Switch>
+    <Match when={group().record}>{record => <CompactionDivider record={record()} />}</Match>
     <Match when={group().kind === "steps"}><StepsGroup id={group().key} items={group().items} busy={props.busy} /></Match>
     <Match when={group().kind === "context"}><ContextGroup id={group().key} parts={group().items.map(item => item.part as ToolPart)} busy={props.busy} /></Match>
     <Match when={group().items[0]}>{item => {
@@ -102,6 +106,11 @@ function GroupView(props: { group: Accessor<Group | undefined>; busy: boolean; m
       </Switch>;
     }}</Match>
   </Switch>}</Show>;
+}
+
+function CompactionDivider(props: { record: SessionCompaction }) {
+  const saved = () => tokenCount(Math.max(0, props.record.tokensBefore - props.record.tokensAfter));
+  return <div class="turn-divider"><span />{props.record.stopped ? tr().chat.compactionStopped : tr().chat.compacted(saved(), tokenCount(props.record.tokensBefore))}<span /></div>;
 }
 
 function UserMessage(props: { message: Message }) {
@@ -141,8 +150,26 @@ function DiffSummary(props: { id: string; tools: ToolPart[] }) {
 function TurnView(props: { chat: Chat; turn: Accessor<Turn | undefined>; last: boolean; height?: number; onOpen: (chatId: string) => void }) {
   const turn = () => props.turn()!;
   const busy = () => props.last && props.chat.busy;
-  const items = createMemo(() => turn().assistants.flatMap(message => message.parts.filter(visible).map(part => ({ part, message }))));
-  const groups = createMemo(() => groupItems(items()));
+  const itemsOf = (message: Message) => message.parts.filter(visible).map(part => ({ part, message }));
+  const items = createMemo(() => turn().assistants.flatMap(itemsOf));
+  const compactions = createMemo(() => compactionsOf(props.chat.id), [], { equals: (a, b) => a.length === b.length && a.every((record, index) => record.id === b[index].id) });
+  const dividersAfter = (messageId: string): Group[] => compactions().filter(record => record.afterMessageID === messageId)
+    .map(record => ({ key: `compaction:${record.id}`, kind: "compaction", items: [], record }));
+  // A compaction splits the groups: tools before and after it never fold into one
+  const groups = createMemo(() => {
+    const result = dividersAfter(turn().user.id);
+    let run: Item[] = [];
+    const flush = () => { result.push(...groupItems(run)); run = []; };
+    for (const message of turn().assistants) {
+      run.push(...itemsOf(message));
+      const dividers = dividersAfter(message.id);
+      if (!dividers.length) continue;
+      flush();
+      result.push(...dividers);
+    }
+    flush();
+    return result;
+  });
   const keys = createMemo(() => groups().map(group => group.key), [], { equals: sameKeys });
   const byKey = createMemo(() => new Map(groups().map(group => [group.key, group])));
   const failed = () => turn().assistants.find(message => message.error?.kind === "failed")?.error;
@@ -153,6 +180,8 @@ function TurnView(props: { chat: Chat; turn: Accessor<Turn | undefined>; last: b
     return [model, duration(turn()), interrupted() ? tr().chat.interrupted : ""].filter(Boolean).join(" · ");
   };
   const stage = () => {
+    const phase = compacting[props.chat.id];
+    if (phase) return tr().chat.stage[phase === "waiting" ? "waiting" : "compacting"];
     const last = turn().assistants.flatMap(message => message.parts).at(-1);
     if (!preferences.chat.responseStages) return tr().chat.stage.thinking;
     return tr().chat.stage[!last ? "waiting" : last.type === "reasoning" ? "thinking" : "working"];
@@ -200,16 +229,30 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
   let content!: HTMLDivElement;
   let stick = true;
   let clicked = 0;
+  let width = 0;
+  let pinned = -1;
 
   const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
   // The column never gets shorter than what is on screen: collapsing a tool can't drag the view up
   const holdBottom = () => { content.style.minHeight = `${scroller.scrollTop + scroller.clientHeight}px`; };
   // Held only from a press in the chat: turns resizing on their own must not leave empty space below
   const held = () => !!content.style.minHeight;
+  // Text reflows when the column width changes; the old floor would leave empty space below the messages
+  const releaseOnReflow = () => {
+    if (content.clientWidth === width) return;
+    width = content.clientWidth;
+    content.style.minHeight = "";
+  };
+  const follow = () => {
+    scroller.scrollTop = scroller.scrollHeight;
+    pinned = scroller.scrollTop;
+  };
   const onScroll = () => {
     // Leaving the chat scrolls the detached list to its top; that is not where the user was
     if (!scroller.isConnected) return;
-    stick = nearBottom();
+    // The event of our own scroll comes a frame late; content that grew meanwhile must not read as the user leaving the bottom
+    if (stick && scroller.scrollTop === pinned) follow();
+    else stick = nearBottom();
     if (held()) holdBottom();
     remember();
     if (scroller.scrollTop < 400) showOlder();
@@ -229,9 +272,11 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
 
   // Follows the bottom while the user stays there; what the user expands stays where it is
   onMount(() => {
+    width = content.clientWidth;
     const observer = new ResizeObserver(() => {
+      releaseOnReflow();
       if (performance.now() - clicked < 300) stick = nearBottom();
-      else if (stick) scroller.scrollTop = scroller.scrollHeight;
+      else if (stick) follow();
       if (held()) holdBottom();
       // A page shorter than the screen gives nothing to scroll, so the next one comes right away
       if (scroller.scrollTop < 400) showOlder();
@@ -243,7 +288,7 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
     if (view && anchor) {
       stick = false;
       scroller.scrollTop = anchor.offsetTop - view.offset;
-    } else scroller.scrollTop = scroller.scrollHeight;
+    } else follow();
     onCleanup(() => {
       observer.disconnect();
       for (const turn of content.querySelectorAll<HTMLElement>(".turn")) if (turn.offsetHeight) turnHeights.set(turn.dataset.turn!, turn.offsetHeight);

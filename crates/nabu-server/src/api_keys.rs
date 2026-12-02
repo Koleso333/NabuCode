@@ -251,8 +251,36 @@ impl ApiKeyAccounts {
                 email: e.label.clone(),
                 tier: None,
                 status: e.status.clone(),
+                enabled: self.file.enabled(&e.key),
             })
             .collect()
+    }
+
+    /// Turns one key (by its label) off or on: a turned-off key stays saved but is neither used nor checked.
+    pub fn set_enabled(self: &Arc<Self>, label: &str, enabled: bool) {
+        let keys: Vec<String> = {
+            let mut state = self.state.lock().unwrap();
+            let keys: Vec<String> = state
+                .entries
+                .iter()
+                .filter(|e| e.label == label)
+                .map(|e| e.key.clone())
+                .collect();
+            if !enabled {
+                state.sessions.retain(|_, key| !keys.contains(key));
+            }
+            keys
+        };
+        let due: Vec<String> = keys
+            .into_iter()
+            .filter(|key| self.file.set_enabled(key, enabled))
+            .collect();
+        self.changed();
+        self.quota_changed();
+        if !due.is_empty() {
+            let this = self.clone();
+            tokio::spawn(async move { this.check_added(due).await });
+        }
     }
 
     pub fn coarena_quota(&self) -> CoArenaQuota {
@@ -265,6 +293,9 @@ impl ApiKeyAccounts {
                 partial = true;
                 continue;
             };
+            if !self.file.enabled(&entry.key) {
+                continue;
+            }
             let Some(id) = entry.account.as_deref() else {
                 partial = true;
                 continue;
@@ -362,6 +393,9 @@ impl ApiKeyAccounts {
         let state = self.state.lock().unwrap();
         let mut models = Vec::<Model>::new();
         for entry in &state.entries {
+            if !self.file.enabled(&entry.key) {
+                continue;
+            }
             for model in &entry.models {
                 if !models.iter().any(|m| m.id == model.id) {
                     models.push(model.clone());
@@ -443,7 +477,7 @@ impl ApiKeyAccounts {
             state
                 .entries
                 .iter_mut()
-                .filter(|entry| matches(entry))
+                .filter(|entry| self.file.enabled(&entry.key) && matches(entry))
                 .map(|e| {
                     if full {
                         e.status = AccountStatus::Checking;
@@ -790,7 +824,8 @@ impl ApiKeyAccounts {
             .entries
             .iter()
             .filter(|entry| {
-                if entry.status != AccountStatus::Work
+                if !self.file.enabled(&entry.key)
+                    || entry.status != AccountStatus::Work
                     || !entry.models.iter().any(|m| m.id == model.model_id)
                 {
                     return false;

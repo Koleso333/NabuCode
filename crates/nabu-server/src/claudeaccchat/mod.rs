@@ -5,13 +5,16 @@ mod tests;
 use crate::{accounts_file::AccountsFile, models::Route};
 use cookies::{CookieTransport, StoredCookie};
 use nabu_protocol::{Account, AccountStatus, Event, Model, ModelRef, Provider};
+use ncore::core::{ErrorKind, ProviderError};
 use ncore::rt::{BoxFuture, boxed};
 use ncore::{GenerateOptions, Transport, core::ir};
 use ncore_claudeaccchat::{ClaudeAccChat, Config, CredentialStore, Credentials};
+use ncore_tokio::{TokioClock, TokioSpawner};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 pub const ID: &str = "claudeaccchat";
@@ -62,6 +65,40 @@ struct Entry {
     status: AccountStatus,
     checking: bool,
     models: Vec<Model>,
+    watch: Watch,
+}
+
+/// When the account's quota was last seen, probed and used by the person; drives auto-probing.
+#[derive(Default)]
+struct Watch {
+    seen: Option<Instant>,
+    probed: Option<Instant>,
+    used: Option<Instant>,
+    flat: u32,
+}
+
+const FRESH: Duration = Duration::from_secs(30 * 60);
+const PROBE_COOLDOWN: Duration = Duration::from_secs(60 * 60);
+const FLAT_RECHECK: Duration = Duration::from_secs(6 * 60 * 60);
+const FLAT_PROBES: u32 = 3;
+const FLAT_DELTA: f64 = 0.02;
+
+impl Watch {
+    fn due(&self, now: Instant) -> bool {
+        let since = |t: Option<Instant>| t.map_or(Duration::MAX, |t| now.duration_since(t));
+        if since(self.seen) < FRESH {
+            return false;
+        }
+        let idle_flat = self.flat >= FLAT_PROBES && since(self.used) > since(self.probed);
+        since(self.probed) >= if idle_flat { FLAT_RECHECK } else { PROBE_COOLDOWN }
+    }
+
+    fn probed(&mut self, now: Instant, changed: bool) {
+        let worked = self.used.is_some_and(|used| self.probed.is_none_or(|p| used > p));
+        self.flat = if changed || worked { 0 } else { self.flat + 1 };
+        self.probed = Some(now);
+        self.seen = Some(now);
+    }
 }
 
 pub struct Accounts {
@@ -126,6 +163,7 @@ impl Accounts {
                 } else {
                     current_status(e)
                 },
+                enabled: self.file.enabled(&e.key),
             })
             .collect()
     }
@@ -135,34 +173,38 @@ impl Accounts {
         let quotas: Vec<_> = entries
             .iter()
             .filter(|e| {
-                matches!(
-                    current_status(e),
-                    AccountStatus::Work | AccountStatus::Limit { .. }
-                )
+                self.file.enabled(&e.key)
+                    && matches!(
+                        current_status(e),
+                        AccountStatus::Work | AccountStatus::Limit { .. }
+                    )
             })
             .flat_map(|e| active_quota(&e.store.current.lock().unwrap()))
             .collect();
-        crate::quota::combine(quotas.iter())
-    }
-
-    pub fn quota_partial(&self) -> bool {
-        self.entries
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|e| {
-                matches!(
-                    current_status(e),
-                    AccountStatus::Work | AccountStatus::Limit { .. }
-                )
-            })
-            .any(|e| active_quota(&e.store.current.lock().unwrap()).is_empty())
+        let mut combined = crate::quota::combine(quotas.iter());
+        let order = |family: &str| match family {
+            "5h" => 0,
+            "7d" => 1,
+            _ => 2,
+        };
+        combined.sort_by(|a, b| {
+            order(&a.family)
+                .cmp(&order(&b.family))
+                .then_with(|| a.family.cmp(&b.family))
+        });
+        combined
     }
 
     pub fn limited(&self, key: &str, message: &str) {
         let mut entries = self.entries.lock().unwrap();
         if let Some(entry) = entries.iter_mut().find(|e| e.key == key) {
             let mut saved = entry.store.current.lock().unwrap();
+            if let Some(limits) = entry.plugin.message_limits() {
+                let quota = quota_from_limits(&limits);
+                if !quota.is_empty() {
+                    merge_quota(&mut saved.quota, quota);
+                }
+            }
             let reset = active_quota(&saved)
                 .iter()
                 .filter(|q| q.remaining <= 0.0)
@@ -190,13 +232,40 @@ impl Accounts {
         self.changed();
     }
 
+    pub fn errored(&self, key: &str, message: &str) {
+        let mut entries = self.entries.lock().unwrap();
+        if let Some(entry) = entries.iter_mut().find(|e| e.key == key) {
+            entry.status = AccountStatus::Error {
+                message: message.into(),
+            };
+        }
+        self.sessions.lock().unwrap().retain(|_, v| v != key);
+        drop(entries);
+        self.changed();
+    }
+
+    pub fn handle_error(&self, key: &str, error: &ProviderError) -> bool {
+        match error.kind {
+            ErrorKind::RateLimited => {
+                self.limited(key, &error.message);
+                true
+            }
+            ErrorKind::Auth | ErrorKind::PermissionDenied => {
+                self.errored(key, &error.message);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn provider(&self) -> Option<Provider> {
         let mut models = Vec::<Model>::new();
         for entry in self.entries.lock().unwrap().iter().filter(|e| {
-            matches!(
-                current_status(e),
-                AccountStatus::Work | AccountStatus::Limit { .. }
-            )
+            self.file.enabled(&e.key)
+                && matches!(
+                    current_status(e),
+                    AccountStatus::Work | AccountStatus::Limit { .. }
+                )
         }) {
             for model in &entry.models {
                 if !models.iter().any(|m| m.id == model.id) {
@@ -274,6 +343,17 @@ impl Accounts {
         if let Ok(usage) = probe.plugin.usage().await {
             current.quota = quota_from_usage(&usage);
         }
+        let mut watch = Watch::default();
+        if let Some(model) = probe_model(&models)
+            && let Ok(Some(limits)) = probe.plugin.probe(&model).await
+        {
+            let probed = quota_from_limits(&limits);
+            if !probed.is_empty() {
+                merge_quota(&mut current.quota, probed);
+                let now = Instant::now();
+                watch.probed(now, true);
+            }
+        }
         let old = self
             .file
             .list()
@@ -289,6 +369,7 @@ impl Accounts {
             .try_update(&key, |saved| saved.email = Some(email.clone()))?;
         let mut entry = make_entry(&self.file, self.net.clone(), key.clone(), email, current);
         entry.models = models;
+        entry.watch = watch;
         entry.status = AccountStatus::Work;
         let mut entries = self.entries.lock().unwrap();
         entries.retain(|e| e.key != key);
@@ -317,26 +398,84 @@ impl Accounts {
         Ok(())
     }
 
+    pub fn set_enabled(self: &Arc<Self>, email: &str, id: Option<&str>, enabled: bool) {
+        let keys: Vec<String> = self
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| id.map_or_else(|| e.email == email, |id| e.key == id))
+            .map(|e| e.key.clone())
+            .collect();
+        let due: Vec<String> = keys
+            .iter()
+            .filter(|key| self.file.set_enabled(key, enabled))
+            .cloned()
+            .collect();
+        if !enabled {
+            self.sessions.lock().unwrap().retain(|_, key| !keys.contains(key));
+        }
+        self.changed();
+        if !due.is_empty() {
+            let this = self.clone();
+            tokio::spawn(async move {
+                for key in due {
+                    this.check(true, Some(&key)).await;
+                }
+            });
+        }
+    }
+
     pub async fn check_all(&self) {
+        self.check(true, None).await;
+    }
+
+    pub async fn check_periodic(&self) {
+        self.check(false, None).await;
+    }
+
+    async fn check(&self, force: bool, only: Option<&str>) {
         let _guard = self.checking.lock().await;
+        let now = Instant::now();
         let plugins: Vec<_> = self
             .entries
             .lock()
             .unwrap()
             .iter_mut()
+            .filter(|e| {
+                self.file.enabled(&e.key)
+                    && only.is_none_or(|key| key == e.key)
+                    && (force || !matches!(e.status, AccountStatus::Error { .. }))
+            })
             .map(|e| {
                 e.checking = true;
-                (e.key.clone(), e.plugin.clone())
+                let limited = matches!(current_status(e), AccountStatus::Limit { .. });
+                let probe = (force || !limited && e.watch.due(now))
+                    .then(|| probe_model(&e.models))
+                    .flatten();
+                (e.key.clone(), e.plugin.clone(), probe)
             })
             .collect();
         self.changed();
-        for (key, plugin) in plugins {
-            let result = plugin.bootstrap().await;
-            let usage = if result.is_ok() {
-                plugin.usage().await.ok()
-            } else {
-                None
-            };
+        use futures_util::{StreamExt, stream::FuturesUnordered};
+        let mut pending: FuturesUnordered<_> = plugins
+            .into_iter()
+            .map(|(key, plugin, probe)| async move {
+                let result = plugin.bootstrap().await;
+                let usage = if result.is_ok() {
+                    plugin.usage().await.ok()
+                } else {
+                    None
+                };
+                let tried = probe.is_some();
+                let limits = match (&result, probe) {
+                    (Ok(_), Some(model)) => plugin.probe(&model).await.ok().flatten(),
+                    _ => None,
+                };
+                (key, plugin, result, usage, tried, limits)
+            })
+            .collect();
+        while let Some((key, plugin, result, usage, tried, limits)) = pending.next().await {
             let mut entries = self.entries.lock().unwrap();
             let Some(entry) = entries
                 .iter_mut()
@@ -347,22 +486,26 @@ impl Accounts {
             entry.checking = false;
             match result {
                 Ok(value) => {
-                    if let Some(usage) = usage {
-                        let incoming = quota_from_usage(&usage);
-                        if !incoming.is_empty() {
-                            let mut current = entry.store.current.lock().unwrap();
-                            for q in incoming {
-                                current.quota.retain(|old| old.family != q.family);
-                                current.quota.push(q);
+                    let mut incoming = usage.as_ref().map(quota_from_usage).unwrap_or_default();
+                    let probed = limits.as_ref().map(quota_from_limits).unwrap_or_default();
+                    if !probed.is_empty() {
+                        let changed = quota_changed(&entry.store.current.lock().unwrap(), &probed);
+                        entry.watch.probed(Instant::now(), changed);
+                        incoming.extend(probed);
+                    } else if tried {
+                        entry.watch.probed = Some(Instant::now());
+                    }
+                    if !incoming.is_empty() {
+                        let mut current = entry.store.current.lock().unwrap();
+                        merge_quota(&mut current.quota, incoming);
+                        current.limited_until = None;
+                        let updated = current.clone();
+                        entry.watch.seen = Some(Instant::now());
+                        let _ = self.file.try_update(&key, |saved| {
+                            if saved.credentials.generation == updated.generation {
+                                saved.credentials = updated;
                             }
-                            current.limited_until = None;
-                            let updated = current.clone();
-                            let _ = self.file.try_update(&key, |saved| {
-                                if saved.credentials.generation == updated.generation {
-                                    saved.credentials = updated;
-                                }
-                            });
-                        }
+                        });
                     }
                     let saved = self.file.credentials(&key);
                     let member = value["account"]["memberships"].as_array().and_then(|m| {
@@ -386,6 +529,8 @@ impl Accounts {
                     }
                 }
             }
+            drop(entries);
+            self.changed();
         }
         self.changed();
     }
@@ -398,7 +543,8 @@ impl Accounts {
     ) -> Result<Route, String> {
         let entries = self.entries.lock().unwrap();
         let usable = |e: &&Entry| {
-            matches!(current_status(e), AccountStatus::Work)
+            self.file.enabled(&e.key)
+                && matches!(current_status(e), AccountStatus::Work)
                 && e.models.iter().any(|m| m.id == model.model_id)
         };
         let mut sessions = self.sessions.lock().unwrap();
@@ -448,13 +594,17 @@ impl Accounts {
     }
 
     pub async fn finish(&self, route: &Route) {
+        let now = Instant::now();
         let plugin = self
             .entries
             .lock()
             .unwrap()
-            .iter()
+            .iter_mut()
             .find(|e| Some(&e.key) == route.account.as_ref())
-            .map(|e| (e.plugin.clone(), e.store.clone(), e.key.clone()));
+            .map(|e| {
+                e.watch.used = Some(now);
+                (e.plugin.clone(), e.store.clone(), e.key.clone())
+            });
         let key = route
             .options
             .headers
@@ -466,11 +616,16 @@ impl Accounts {
                 let quota = quota_from_limits(&limits);
                 if !quota.is_empty() {
                     let mut current = store.current.lock().unwrap();
-                    current.quota = quota.clone();
+                    merge_quota(&mut current.quota, quota);
                     let generation = current.generation.clone();
+                    let merged = current.quota.clone();
+                    drop(current);
+                    if let Some(entry) = self.entries.lock().unwrap().iter_mut().find(|e| e.key == account) {
+                        entry.watch.seen = Some(now);
+                    }
                     let _ = self.file.try_update(&account, |saved| {
                         if saved.credentials.generation == generation {
-                            saved.credentials.quota = quota;
+                            saved.credentials.quota = merged;
                         }
                     });
                 }
@@ -499,14 +654,17 @@ fn make_entry(
         net,
         store: store.clone(),
     });
-    let plugin = Arc::new(ClaudeAccChat::with_config(
-        store.clone(),
-        transport,
-        Config {
-            replay_history: true,
-            ..Config::default()
-        },
-    ));
+    let plugin = Arc::new(
+        ClaudeAccChat::with_config(
+            store.clone(),
+            transport,
+            Config {
+                replay_history: true,
+                ..Config::default()
+            },
+        )
+        .with_runtime(Arc::new(TokioClock), Arc::new(TokioSpawner)),
+    );
     Entry {
         key,
         email,
@@ -515,6 +673,7 @@ fn make_entry(
         status: AccountStatus::Unchecked,
         checking: false,
         models: Vec::new(),
+        watch: Watch::default(),
     }
 }
 
@@ -578,29 +737,49 @@ fn quota_from_limits(value: &Value) -> Vec<nabu_protocol::Quota> {
             if !used.is_finite() {
                 return None;
             }
-            let reset =
-                chrono::DateTime::from_timestamp(window["resets_at"].as_i64()?, 0)?.to_rfc3339();
+            let reset = window["resets_at"]
+                .as_i64()
+                .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                .map(|d| d.to_rfc3339());
             Some(nabu_protocol::Quota {
                 family: family.clone(),
                 remaining: (1.0 - used).clamp(0.0, 1.0),
-                reset: Some(reset),
+                reset,
             })
         })
         .collect()
 }
 
+/// A window whose reset has passed starts over: full and idle until the next request.
 fn active_quota(saved: &SavedAccount) -> Vec<nabu_protocol::Quota> {
+    let now = chrono::Utc::now().timestamp();
     saved
         .quota
         .iter()
-        .filter(|q| {
-            q.reset
+        .map(|q| {
+            let ended = q
+                .reset
                 .as_ref()
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .is_some_and(|d| d.timestamp() > chrono::Utc::now().timestamp())
+                .is_some_and(|d| d.timestamp() <= now);
+            if ended {
+                nabu_protocol::Quota {
+                    family: q.family.clone(),
+                    remaining: 1.0,
+                    reset: None,
+                }
+            } else {
+                q.clone()
+            }
         })
-        .cloned()
         .collect()
+}
+
+fn merge_quota(current: &mut Vec<nabu_protocol::Quota>, incoming: Vec<nabu_protocol::Quota>) {
+    for q in incoming {
+        current.retain(|old| old.family != q.family);
+        current.push(q);
+    }
 }
 fn headroom(entry: &Entry) -> f64 {
     active_quota(&entry.store.current.lock().unwrap())
@@ -629,6 +808,24 @@ fn current_status(entry: &Entry) -> AccountStatus {
     }
 }
 
+fn probe_model(models: &[Model]) -> Option<String> {
+    models
+        .iter()
+        .filter(|m| m.id.contains("haiku"))
+        .max_by(|a, b| a.id.cmp(&b.id))
+        .map(|m| m.id.clone())
+}
+
+fn quota_changed(saved: &SavedAccount, incoming: &[nabu_protocol::Quota]) -> bool {
+    let before = active_quota(saved);
+    incoming.iter().any(|new| {
+        before
+            .iter()
+            .find(|old| old.family == new.family)
+            .is_none_or(|old| (old.remaining - new.remaining).abs() > FLAT_DELTA)
+    })
+}
+
 fn quota_from_usage(value: &Value) -> Vec<nabu_protocol::Quota> {
     [
         ("five_hour", "5h"),
@@ -643,12 +840,14 @@ fn quota_from_usage(value: &Value) -> Vec<nabu_protocol::Quota> {
         if !used.is_finite() {
             return None;
         }
-        let reset = window["resets_at"].as_str()?;
-        chrono::DateTime::parse_from_rfc3339(reset).ok()?;
+        let reset = window["resets_at"]
+            .as_str()
+            .filter(|s| chrono::DateTime::parse_from_rfc3339(s).is_ok())
+            .map(String::from);
         Some(nabu_protocol::Quota {
             family: family.into(),
             remaining: (1.0 - used / 100.0).clamp(0.0, 1.0),
-            reset: Some(reset.into()),
+            reset,
         })
     })
     .collect()

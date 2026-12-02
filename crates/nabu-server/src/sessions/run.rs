@@ -290,11 +290,14 @@ async fn run(
             && !model.fast
             && (matches!(model.provider_id.as_str(), "gemini" | "claudeaccchat") || turn.message.is_none())
             && sessions.models.limited(model, account, e)
-            && turn.message.is_none()
+            && (turn.message.is_none() || model.provider_id == "claudeaccchat")
         {
-            let error=e.clone();
+            let error = e.clone();
             drop(events);
-            sessions.models.finish_route(model,&route).await;
+            if turn.message.is_some() {
+                turn.finish(None);
+            }
+            sessions.models.finish_route(model, &route).await;
             return Err(error);
         }
         drop(events);
@@ -768,8 +771,6 @@ impl<'a> Turn<'a> {
             sig: None,
             synthetic: false,
         };
-        self.sessions
-            .put_part(self.directory, text_part(body.clone(), reasoning));
         self.text = Some((body, reasoning));
     }
 
@@ -777,7 +778,12 @@ impl<'a> Turn<'a> {
         if self.text.is_none() {
             self.open_text(false);
         }
-        let (part, _) = self.text.as_mut().expect("opened");
+        let (part, reasoning) = self.text.as_mut().expect("opened");
+        // Shown and saved only once there is text: empty parts break step grouping
+        if part.text.is_empty() && !text.is_empty() {
+            self.sessions
+                .put_part(self.directory, text_part(part.clone(), *reasoning));
+        }
         part.text.push_str(&text);
         self.sessions.append(part, &text);
         self.sessions.emit(Event::PartDelta {
@@ -791,6 +797,9 @@ impl<'a> Turn<'a> {
 
     fn close_text(&mut self) {
         if let Some((mut part, reasoning)) = self.text.take() {
+            if part.text.is_empty() && part.sig.is_none() {
+                return;
+            }
             if let Some(time) = part.time.as_mut() {
                 time.end = Some(id::now());
             }

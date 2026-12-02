@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use nabu_protocol::{
-    Account, Credits, Done, Event, ModelKey, ProtocolError, ProviderAuth, ProviderEntry, Quota, Reply, UsageBar, UsageUnit,
+    Account, AccountStatus, Credits, Done, Event, ModelKey, ProtocolError, ProviderAuth, ProviderEntry, Quota, Reply, UsageBar, UsageUnit,
 };
 use serde::{Deserialize, Serialize};
 
@@ -61,7 +61,7 @@ impl Handle {
         match self {
             Self::Antigravity(p) => shares(p.quota(), false),
             Self::Claude(p) => shares(p.quota(), false),
-            Self::ClaudeAccChat(p) => shares(p.quota(), true).into_iter().map(|mut bar| {bar.partial=p.quota_partial();bar}).collect(),
+            Self::ClaudeAccChat(p) => shares(p.quota(), true),
             Self::ChatGpt(p) => shares(p.quota(), false),
             // Their windows reset on a fixed schedule, used or not
             Self::ZCode(p) => shares(p.quota(), true),
@@ -120,6 +120,21 @@ impl Handle {
         Ok(())
     }
 
+    /// Turns one account or key off or on: it stays saved but is neither used nor checked while off.
+    fn set_enabled(&self, email: &str, id: Option<&str>, enabled: bool) {
+        match self {
+            Self::Antigravity(p) => p.set_enabled(email, enabled),
+            Self::Claude(p) => p.set_enabled(email, enabled),
+            Self::ChatGpt(p) => p.set_enabled(email, enabled),
+            Self::Grok(p) => p.set_enabled(email, enabled),
+            Self::WorkBuddy(p) => p.set_enabled(email, enabled),
+            Self::ZCode(p) => p.set_enabled(email, enabled),
+            Self::DeepAi(p) => p.set_enabled(email, id, enabled),
+            Self::ClaudeAccChat(p) => p.set_enabled(email, id, enabled),
+            Self::CoArena(p) | Self::Keys(p) => p.set_enabled(email, enabled),
+        }
+    }
+
     /// Checks every account, as on startup.
     pub(crate) async fn check_all(&self) {
         match self {
@@ -140,7 +155,7 @@ impl Handle {
         match self {
             Self::Antigravity(_) => {}
             Self::Claude(p) => p.check_limited().await,
-            Self::ClaudeAccChat(p) => p.check_all().await,
+            Self::ClaudeAccChat(p) => p.check_periodic().await,
             Self::ChatGpt(p) => p.check_periodic().await,
             Self::ZCode(p) => p.check_limited().await,
             Self::Grok(p) => p.check_all().await,
@@ -150,6 +165,11 @@ impl Handle {
             Self::Keys(p) => p.check_limited().await,
         }
     }
+}
+
+fn all_failed(accounts: &[Account]) -> bool {
+    let mut on = accounts.iter().filter(|account| account.enabled).peekable();
+    on.peek().is_some() && on.all(|account| matches!(account.status, AccountStatus::Error { .. }))
 }
 
 fn shares(quota: Vec<Quota>, fixed_reset: bool) -> Vec<UsageBar> {
@@ -319,12 +339,16 @@ impl Server {
     }
 
     pub(crate) fn catalog(&self) -> Vec<ProviderEntry> {
-        let builtin = BUILTIN.iter().map(|(id, name, auth)| ProviderEntry {
-            id: (*id).into(),
-            name: (*name).into(),
-            auth: *auth,
-            accounts: self.handle_of(id).map_or(0, |handle| handle.accounts().len()),
-            enabled: self.switches.enabled(id),
+        let builtin = BUILTIN.iter().map(|(id, name, auth)| {
+            let accounts = self.handle_of(id).map(|handle| handle.accounts()).unwrap_or_default();
+            ProviderEntry {
+                id: (*id).into(),
+                name: (*name).into(),
+                auth: *auth,
+                accounts: accounts.len(),
+                enabled: self.switches.enabled(id),
+                failed: all_failed(&accounts),
+            }
         });
         let custom = self.models.custom.catalog().into_iter().map(|provider| ProviderEntry {
             enabled: self.switches.enabled(&provider.id),
@@ -332,6 +356,7 @@ impl Server {
             name: provider.name,
             auth: ProviderAuth::Custom,
             accounts: 1,
+            failed: false,
         });
         builtin.chain(custom).collect()
     }
@@ -393,6 +418,18 @@ impl Server {
 
     pub(crate) fn remove(&self, provider: &str, email: Option<&str>, id: Option<&str>) -> Result<Reply, ProtocolError> {
         self.known(provider)?.remove(email, id).map_err(failed)?;
+        Ok(Reply::Done(Done {}))
+    }
+
+    pub(crate) fn set_account_enabled(
+        &self,
+        provider: &str,
+        email: &str,
+        id: Option<&str>,
+        enabled: bool,
+    ) -> Result<Reply, ProtocolError> {
+        self.known(provider)?.set_enabled(email, id, enabled);
+        let _ = self.events.send(Event::ProviderUpdated { provider: provider.to_owned() });
         Ok(Reply::Done(Done {}))
     }
 

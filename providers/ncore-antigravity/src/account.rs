@@ -38,12 +38,12 @@ impl Account {
             .or_else(|| plain.map(str::to_owned))
     }
 
-    /// Parses the ReProxy accounts file `{"accounts": [...]}`, keeping enabled accounts with a token.
+    /// Parses the ReProxy accounts file `{"accounts": [...]}`, keeping accounts with a token; the disabled ones stay in the list.
     pub fn parse_file(json: &[u8]) -> Result<Vec<Account>, serde_json::Error> {
         let f: File = serde_json::from_slice(json)?;
         Ok(f.accounts
             .into_iter()
-            .filter(|a| a.enabled && !a.refresh_token.is_empty())
+            .filter(|a| !a.refresh_token.is_empty())
             .collect())
     }
 }
@@ -83,7 +83,8 @@ mod tests {
     fn parses_reproxy_file() {
         let f = br#"{"accounts":[{"email":"a","refresh_token":"t"},{"email":"b","refresh_token":"t","enabled":false},{"email":"c","refresh_token":""}]}"#;
         let accts = Account::parse_file(f).unwrap();
-        assert_eq!(accts.len(), 1);
+        assert_eq!(accts.len(), 2);
         assert_eq!(accts[0].email, "a");
+        assert!(!accts[1].enabled);
     }
 }

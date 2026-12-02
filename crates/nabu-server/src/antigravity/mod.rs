@@ -13,6 +13,7 @@ use serde_json::json;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
+use crate::accounts_file::Rested;
 use crate::callback::Callback;
 
 // Ports allowed as redirect targets for the Antigravity OAuth client.
@@ -40,6 +41,7 @@ pub struct Accounts {
     net: Arc<HyperTransport>,
     events: broadcast::Sender<Event>,
     state: Mutex<State>,
+    rested: Rested,
 }
 
 impl Accounts {
@@ -71,6 +73,7 @@ impl Accounts {
             net,
             events,
             state,
+            rested: Rested::default(),
         })
     }
 
@@ -85,6 +88,7 @@ impl Accounts {
                 max_credits: None,
                 tier: e.tier.clone(),
                 status: e.status.clone(),
+                enabled: e.account.enabled,
             })
             .collect()
     }
@@ -96,7 +100,7 @@ impl Accounts {
         for entry in state
             .entries
             .iter()
-            .filter(|e| !matches!(e.status, AccountStatus::Error { .. }))
+            .filter(|e| !matches!(e.status, AccountStatus::Error { .. }) && e.account.enabled)
         {
             for model in &entry.models {
                 if !models.iter().any(|m| m.id == model.id) {
@@ -122,7 +126,7 @@ impl Accounts {
         let working: Vec<&Entry> = state
             .entries
             .iter()
-            .filter(|e| e.status == AccountStatus::Work)
+            .filter(|e| e.status == AccountStatus::Work && e.account.enabled)
             .collect();
         if working.is_empty() {
             return None;
@@ -148,11 +152,17 @@ impl Accounts {
         if !state
             .entries
             .iter()
-            .any(|e| e.status == AccountStatus::Work && !e.quota.is_empty())
+            .any(|e| e.status == AccountStatus::Work && e.account.enabled && !e.quota.is_empty())
         {
             return Vec::new();
         }
-        crate::quota::combine(state.entries.iter().flat_map(|e| &e.quota))
+        crate::quota::combine(
+            state
+                .entries
+                .iter()
+                .filter(|e| e.account.enabled)
+                .flat_map(|e| &e.quota),
+        )
     }
 
     /// Starts a browser sign-in and returns its URL; the account arrives later as an event.
@@ -214,6 +224,28 @@ impl Accounts {
         self.changed(true);
     }
 
+    pub fn set_enabled(self: &Arc<Self>, email: &str, enabled: bool) {
+        let due = {
+            let mut state = self.state.lock().unwrap();
+            let mut changed = false;
+            for entry in state.entries.iter_mut().filter(|e| e.account.email == email) {
+                changed |= entry.account.enabled != enabled;
+                entry.account.enabled = enabled;
+            }
+            enabled && changed && self.rested.turned_on(email)
+        };
+        if !enabled {
+            self.rested.turned_off(email);
+        }
+        self.save();
+        self.changed(true);
+        if due {
+            let this = self.clone();
+            let emails = [email.to_owned()];
+            tokio::spawn(async move { this.check(&emails, true).await });
+        }
+    }
+
     pub fn remove_all(&self) {
         self.state.lock().unwrap().entries.clear();
         self.save();
@@ -241,6 +273,7 @@ impl Accounts {
             .unwrap()
             .entries
             .iter()
+            .filter(|e| e.account.enabled)
             .map(|e| e.account.clone())
             .collect();
         let quotas = join_all(
@@ -271,7 +304,7 @@ impl Accounts {
             state
                 .entries
                 .iter_mut()
-                .filter(|e| emails.contains(&e.account.email))
+                .filter(|e| emails.contains(&e.account.email) && e.account.enabled)
                 .map(|e| {
                     (
                         e.account.clone(),

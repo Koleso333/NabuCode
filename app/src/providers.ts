@@ -9,11 +9,27 @@ const [usage, setUsage] = createStore<Record<string, UsageBar[]>>({});
 // Providers whose accounts and usage are on screen, refreshed on every change
 const watched = new Set<string>();
 const loginListeners = new Set<(provider: string, message: string) => void>();
+// Until the server has checked its providers, quotas are not final and are not shown
+const [ready, setReady] = createSignal(false);
+export const providersReady = ready;
+const waiting = new Set<() => void>();
+
+/** Resolves once the server has checked its providers. */
+export const providersLoaded = () => ready() ? Promise.resolve() : new Promise<void>(resolve => void waiting.add(resolve));
+
+export function setProvidersReady(value: boolean) {
+  if (ready() === value) return;
+  setReady(value);
+  if (!value) return;
+  watched.forEach(id => void refresh(id));
+  waiting.forEach(resolve => resolve());
+  waiting.clear();
+}
 
 // Entries keep their identity across reloads, so rows are not rebuilt
 export const catalog = () => entries;
 export const accountsOf = (id: string) => accounts[id] ?? [];
-export const usageOf = (id: string) => usage[id] ?? [];
+export const usageOf = (id: string) => ready() ? usage[id] ?? [] : [];
 export const entryOf = (id: string) => catalog().find(entry => entry.id === id);
 
 async function loadCatalog() {
@@ -41,6 +57,7 @@ export function onLoginFailed(listener: (provider: string, message: string) => v
 }
 
 onConnected(() => {
+  setProvidersReady(false);
   void loadCatalog();
   watched.forEach(id => void refresh(id));
 });

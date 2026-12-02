@@ -139,7 +139,8 @@ fn main() {
                 .background_color(Color(18, 18, 18, 255))
                 .visible(false);
             #[cfg(windows)]
-            let builder = builder.decorations(false).additional_browser_args(&nabu_network::webview_args());
+            // Grayscale text instead of ClearType: no colour fringes on dark backgrounds
+            let builder = builder.decorations(false).additional_browser_args(&format!("{} --disable-lcd-text", nabu_network::webview_args()));
             let window = builder.build()?;
             if matches!(window.theme(), Ok(tauri::Theme::Light)) {
                 window.set_background_color(Some(Color(248, 248, 248, 255)))?;

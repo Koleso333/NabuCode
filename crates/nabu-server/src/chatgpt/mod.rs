@@ -111,6 +111,7 @@ impl ChatGptAccounts {
                 max_credits: None,
                 tier: e.plan.clone(),
                 status: e.status.clone(),
+                enabled: self.file.enabled(&e.key),
             })
             .collect()
     }
@@ -130,7 +131,13 @@ impl ChatGptAccounts {
 
     pub fn quota(&self) -> Vec<Quota> {
         let state = self.state.lock().unwrap();
-        crate::quota::combine(state.entries.iter().flat_map(|e| &e.quota))
+        crate::quota::combine(
+            state
+                .entries
+                .iter()
+                .filter(|e| self.file.enabled(&e.key))
+                .flat_map(|e| &e.quota),
+        )
     }
 
     /// The provider, present while some account is signed in (a used-up one included); models are the union over them.
@@ -140,7 +147,7 @@ impl ChatGptAccounts {
         for entry in state
             .entries
             .iter()
-            .filter(|e| !matches!(e.status, AccountStatus::Error { .. }))
+            .filter(|e| !matches!(e.status, AccountStatus::Error { .. }) && self.file.enabled(&e.key))
         {
             for model in &entry.models {
                 if !models.iter().any(|m| m.id == model.id) {
@@ -258,6 +265,31 @@ impl ChatGptAccounts {
         self.drop_keys(&keys);
     }
 
+    pub fn set_enabled(self: &Arc<Self>, email: &str, enabled: bool) {
+        let keys: Vec<String> = {
+            let mut state = self.state.lock().unwrap();
+            let keys: Vec<String> = state
+                .entries
+                .iter()
+                .filter(|e| e.email.as_deref().unwrap_or("") == email)
+                .map(|e| e.key.clone())
+                .collect();
+            if !enabled {
+                state.sessions.retain(|_, key| !keys.contains(key));
+            }
+            keys
+        };
+        let due: Vec<String> = keys
+            .into_iter()
+            .filter(|key| self.file.set_enabled(key, enabled))
+            .collect();
+        self.changed(true);
+        if !due.is_empty() {
+            let this = self.clone();
+            tokio::spawn(async move { this.check(&due).await });
+        }
+    }
+
     pub fn remove_all(&self) {
         let keys: Vec<String> = self
             .state
@@ -322,7 +354,7 @@ impl ChatGptAccounts {
             .unwrap()
             .entries
             .iter()
-            .filter(|entry| entry.status == AccountStatus::Work)
+            .filter(|entry| entry.status == AccountStatus::Work && self.file.enabled(&entry.key))
             .map(|entry| (entry.key.clone(), entry.plugin.clone()))
             .collect();
         let version = version.current();
@@ -357,6 +389,7 @@ impl ChatGptAccounts {
             .unwrap()
             .entries
             .iter()
+            .filter(|e| self.file.enabled(&e.key))
             .map(|e| (e.key.clone(), e.plugin.clone()))
             .collect();
         let usages = join_all(
@@ -391,7 +424,7 @@ impl ChatGptAccounts {
             state
                 .entries
                 .iter_mut()
-                .filter(|e| keys.contains(&e.key))
+                .filter(|e| keys.contains(&e.key) && self.file.enabled(&e.key))
                 .map(|e| {
                     e.status = AccountStatus::Checking;
                     (e.key.clone(), e.plugin.clone())
@@ -459,7 +492,9 @@ impl ChatGptAccounts {
             .entries
             .iter()
             .filter(|e| {
-                e.status == AccountStatus::Work && e.models.iter().any(|m| m.id == model.model_id)
+                e.status == AccountStatus::Work
+                    && self.file.enabled(&e.key)
+                    && e.models.iter().any(|m| m.id == model.model_id)
             })
             .collect();
         if state.prefer_free && pool.iter().any(|e| e.is_free()) {

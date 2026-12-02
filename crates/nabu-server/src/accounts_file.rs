@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -11,13 +13,39 @@ pub struct Saved<C> {
     pub key: String,
     #[serde(default)]
     pub email: Option<String>,
+    /// Turned off by the person: kept, but neither used nor checked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
     pub credentials: C,
+}
+
+/// How long a turned-off account keeps its data: turning it back on sooner doesn't check it again.
+const RECHECK_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// When accounts were turned off in this run, to skip a pointless check when they come back soon.
+#[derive(Default)]
+pub(crate) struct Rested(Mutex<HashMap<String, Instant>>);
+
+impl Rested {
+    pub fn turned_off(&self, key: &str) {
+        self.0.lock().unwrap().insert(key.to_owned(), Instant::now());
+    }
+
+    /// True when the account needs a check after turning on.
+    pub fn turned_on(&self, key: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .remove(key)
+            .is_none_or(|since| since.elapsed() >= RECHECK_AFTER)
+    }
 }
 
 /// Every account of one subscription provider in one JSON file `{"accounts": [...]}`.
 pub struct AccountsFile<C> {
     path: PathBuf,
     saved: Mutex<Vec<Saved<C>>>,
+    rested: Rested,
 }
 
 impl<C: Clone + Serialize + DeserializeOwned> AccountsFile<C> {
@@ -35,11 +63,13 @@ impl<C: Clone + Serialize + DeserializeOwned> AccountsFile<C> {
         let file = Arc::new(Self {
             path,
             saved: Mutex::new(Vec::new()),
+            rested: Rested::default(),
         });
         if let (Some(credentials), Some(legacy)) = (imported, legacy) {
             saved.push(Saved {
                 key: new_key(),
                 email: None,
+                disabled: false,
                 credentials,
             });
             if file.write(&saved).is_ok() {
@@ -60,10 +90,25 @@ impl<C: Clone + Serialize + DeserializeOwned> AccountsFile<C> {
             saved.push(Saved {
                 key: key.clone(),
                 email: None,
+                disabled: false,
                 credentials,
             })
         });
         key
+    }
+
+    pub fn enabled(&self, key: &str) -> bool {
+        self.saved.lock().unwrap().iter().all(|s| s.key != key || !s.disabled)
+    }
+
+    /// Returns whether the account needs a check now.
+    pub fn set_enabled(&self, key: &str, enabled: bool) -> bool {
+        self.update(key, |saved| saved.disabled = !enabled);
+        if enabled {
+            return self.rested.turned_on(key);
+        }
+        self.rested.turned_off(key);
+        false
     }
 
     pub fn set_email(&self, key: &str, email: &str) {
@@ -109,6 +154,7 @@ impl<C: Clone + Serialize + DeserializeOwned> AccountsFile<C> {
             saved.push(Saved {
                 key: key.clone(),
                 email: None,
+                disabled: false,
                 credentials,
             });
             Ok(())

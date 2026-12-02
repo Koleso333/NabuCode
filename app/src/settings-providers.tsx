@@ -5,7 +5,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { tr } from "./i18n";
 import { Dialog, ConfirmDialog, ContextMenu, Glyph, IconButton, MenuItem, Popover, Press } from "./controls";
 import { Button, Empty, FilterField, Page, Row, Section, TextBox, Toggle, ToggleRow, type Text } from "./settings-parts";
-import { accountsOf, catalog, entryOf, onLoginFailed, usageOf, watchProvider } from "./providers";
+import { accountsOf, catalog, entryOf, onLoginFailed, providersReady, usageOf, watchProvider } from "./providers";
+import { demoMode } from "./chat/actions";
 import { isHidden, providerIcon, serverModels, setModelsHidden } from "./catalog";
 import { UsageLine } from "./usage";
 import { request } from "./server";
@@ -13,6 +14,20 @@ import { showFailure } from "./errors";
 import type { Model } from "./data";
 
 const isConnected = (entry: ProviderEntry) => entry.accounts > 0;
+
+type Tag = { name: keyof ReturnType<typeof tr>["settings"]["providers"]["tags"]; color?: string };
+
+const unstable: Tag = { name: "unstable", color: "var(--warning)" };
+
+// Extra labels next to a provider's name; without a color a tag looks like the auth one
+const extraTags: Record<string, Tag[]> = {
+  "deepai-account": [unstable],
+  nvidiabuild: [unstable],
+  clauden: [unstable],
+};
+
+const extraTagsOf = (entry: ProviderEntry) => <For each={extraTags[entry.id]}>{tag =>
+  <span class="tag" classList={{ colored: !!tag.color }} style={tag.color ? { "--tag-color": tag.color } : undefined}>{tr().settings.providers.tags[tag.name]}</span>}</For>;
 
 const providerName = (entry: ProviderEntry, tag?: JSX.Element) =>
   <span class="provider-name"><Glyph name={providerIcon(entry.id)} size={20} /><span class="provider-title">{entry.name}</span>{tag}</span>;
@@ -41,26 +56,28 @@ export function ProvidersPage() {
   const [removing, setRemoving] = createSignal<ProviderEntry | null>(null);
   const connected = () => catalog().filter(isConnected);
   const available = () => catalog().filter(entry => !isConnected(entry) && entry.auth !== "custom");
-  return <Show when={opened()} keyed fallback={<Page title={tr().settings.tabs.providers}>
+  return <Show when={demoMode || providersReady()} fallback={<div class="settings-loading">{tr().common.loading}</div>}>
+  <Show when={opened()} keyed fallback={<Page title={tr().settings.tabs.providers}>
     <Show when={connected().length}>
       <Section title={text().connected}>
-        <For each={connected()}>{entry => <Row class={`provider ${entry.enabled ? "" : "disabled"}`}
+        <For each={connected()}>{entry => <Row class={`provider ${entry.enabled ? "" : "disabled"} ${entry.failed ? "failed" : ""}`}
           onContextMenu={event => setMenu({ x: event.clientX, y: event.clientY, entry })}
           title={providerName(entry, <>
             <Toggle label={text().enabled(entry.name)} on={entry.enabled} onChange={on => setEnabled(entry, on)} />
             <span class="tag">{text().auth[entry.auth]}</span>
+            {extraTagsOf(entry)}
           </>)}>
           <Show when={entry.auth !== "custom"}><Button label={text().settings} variant="ghost" onClick={() => setOpened(entry.id)} /></Show>
         </Row>}</For>
       </Section>
     </Show>
     <Section title={text().all}>
-      <For each={available()}>{entry => <Row class="provider" description={text().notes[entry.id]} title={providerName(entry)}>
+      <For each={available()}>{entry => <Row class="provider" description={text().notes[entry.id]} title={providerName(entry, extraTagsOf(entry))}>
         <Button label={text().connect} icon="plus-small" onClick={() => setOpened(entry.id)} />
       </Row>}</For>
       {/* The custom provider form is still to be designed */}
       <Row class="provider" description={text().custom.note}
-        title={providerName({ id: "custom", name: text().custom.title, auth: "custom", accounts: 0, enabled: true })}>
+        title={providerName({ id: "custom", name: text().custom.title, auth: "custom", accounts: 0, enabled: true, failed: false })}>
         <Button label={text().connect} icon="plus-small" />
       </Row>
     </Section>
@@ -69,7 +86,8 @@ export function ProvidersPage() {
     </ContextMenu>}</Show>
     <Show when={removing()}>{entry => <ConfirmDialog title={text().removeTitle(entry().name)} description={text().removeDescription}
       action={text().removeConfirm} onConfirm={() => removeProvider(entry())} onClose={() => setRemoving(null)} />}</Show>
-  </Page>}>{id => <ProviderPage id={id} onBack={() => setOpened(null)} />}</Show>;
+  </Page>}>{id => <ProviderPage id={id} onBack={() => setOpened(null)} />}</Show>
+  </Show>;
 }
 
 function ProviderPage(props: { id: string; onBack: () => void }) {
@@ -79,6 +97,14 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
   const accounts = () => accountsOf(props.id);
   const bars = () => usageOf(props.id);
   const busy = () => accounts().some(account => account.status.state === "checking");
+  const [filter, setFilter] = createSignal("");
+  const found = createMemo(() => {
+    const words = filter().trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return accounts().filter(account => {
+      const content = `${account.email} ${account.tier ?? ""} ${text().status[account.status.state]}`.toLowerCase();
+      return words.every(word => content.includes(word));
+    });
+  });
   const [signingIn, setSigningIn] = createSignal(false);
   // Claude's sign-in page shows a code that is pasted back here
   const [code, setCode] = createSignal<string | null>(null);
@@ -178,6 +204,11 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
     </Show>
     <Section head={<h3 class="section-head">
       <span>{keys() ? text().keys(accounts().length) : text().accounts(accounts().length)}</span>
+      <span class="section-search">
+        <Show when={accounts().length}>
+          <FilterField class="compact" value={filter()} placeholder={keys() ? text().searchKeys : text().searchAccounts} onInput={setFilter} />
+        </Show>
+      </span>
       <span class="section-tools">
         <Show when={props.id === "antigravity"}>
           <Button label={text().refresh} variant="ghost" disabled={busy() || !accounts().length} onClick={() => void request("antigravityRefresh").catch(showFailure)} />
@@ -187,8 +218,9 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
         <RemoveAllButton disabled={!accounts().length} onConfirm={() => void request("providerRemoveAll", { provider: props.id }).catch(showFailure)} />
       </span>
     </h3>}>
-      <For each={accounts()} fallback={<div class="settings-row empty-row">{keys() ? text().noKeys : text().noAccounts}</div>}>
-        {account => <AccountRow account={account} provider={entry()?.name ?? props.id}
+      <For each={found()} fallback={<div class="settings-row empty-row">{!accounts().length ? (keys() ? text().noKeys : text().noAccounts) : text().notFound}</div>}>
+        {account => <AccountRow account={account} number={accounts().indexOf(account) + 1} provider={entry()?.name ?? props.id}
+          onToggle={enabled => void request("providerSetAccountEnabled", { provider: props.id, email: account.email, id: account.id, enabled }).catch(showFailure)}
           onRemove={() => void request("providerRemove", { provider: props.id, email: account.email, id: account.id }).catch(showFailure)} />}
       </For>
     </Section>
@@ -207,17 +239,19 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
 }
 
 /** Email, plan and status of one account or key; a status with a message opens it on click. */
-function AccountRow(props: { account: Account; provider: string; onRemove: () => void }) {
+function AccountRow(props: { account: Account; number: number; provider: string; onToggle: (enabled: boolean) => void; onRemove: () => void }) {
   const text = () => tr().settings.providers.page;
   const [message, setMessage] = createSignal<HTMLElement | null>(null);
   const [removing, setRemoving] = createSignal(false);
   const status = () => props.account.status;
   const tier = () => props.account.tier && props.account.tier.charAt(0).toUpperCase() + props.account.tier.slice(1);
   const credits = (value: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 5 }).format(value);
-  return <Row class="account-row" title={<span class="account-name">
+  return <Row class={`account-row ${props.account.enabled ? "" : "disabled"}`} title={<span class="account-name">
+    <span class="account-index">{props.number}.</span>
     <span class="truncate" title={props.account.email}>{props.account.email || "…"}</span>
     <Show when={props.account.maxCredits !== undefined}><span class="tag">Max: {credits(props.account.maxCredits!)}</span></Show>
     <Show when={tier()}><span class="tag">{tier()}</span></Show>
+    <Toggle label={tr().settings.providers.enabled(props.account.email)} on={props.account.enabled} onChange={props.onToggle} />
   </span>}>
     <Show when={"message" in status()} fallback={<span class={`account-status ${status().state}`}>{text().status[status().state]}</span>}>
       <button type="button" class={`account-status with-message ${status().state}`}

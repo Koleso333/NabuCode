@@ -211,18 +211,30 @@ pub fn generation_error(status: Option<u16>, value: &Value) -> Value {
         "authentication_error" => "authentication_error",
         "invalid_request_error" => "invalid_request_error",
         "permission_error" => "permission_error",
+        "not_found_error" => "not_found_error",
         _ if status == Some(429) => "rate_limit_error",
         _ if status == Some(401) => "authentication_error",
         _ if status == Some(403) => "permission_error",
+        _ if status == Some(404) => "not_found_error",
         _ if status.is_some_and(|s| (400..500).contains(&s)) => "invalid_request_error",
         _ => "api_error",
     };
+    let upstream = value["error"]["message"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('<'));
     let message = if kind == "rate_limit_error" {
-        "Claude Chat account reached its usage limit"
+        "Claude Chat account reached its usage limit".to_owned()
+    } else if let Some(text) = upstream {
+        text.chars().take(500).collect()
     } else {
-        "Claude Chat rejected generation"
+        "Claude Chat rejected generation".to_owned()
     };
-    json!({"type":"error","error":{"type":kind,"message":message}})
+    let mut error = json!({"type": kind, "message": message});
+    if value["error"]["details"].is_object() {
+        error["details"] = value["error"]["details"].clone();
+    }
+    json!({"type": "error", "error": error})
 }
 
 pub async fn checked_generation(
@@ -237,9 +249,28 @@ pub async fn checked_generation(
         return Ok(response);
     }
     let status = response.status;
+    let html = response
+        .header("content-type")
+        .is_some_and(|v| v.contains("text/html"));
     let bytes = read(response).await.map_err(crate::failure)?;
     let raw: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    let error = generation_error(Some(status), &raw);
+    let error = if status == 403 && html {
+        generation_error(
+            Some(status),
+            &json!({"error":{"type":"permission_error","message":"Claude Chat requires a browser security check; the session was not marked expired"}}),
+        )
+    } else if status == 401
+        && raw["error"]["message"]
+            .as_str()
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        generation_error(
+            Some(status),
+            &json!({"error":{"type":"authentication_error","message":"Claude Chat session expired or was revoked; import cookies again"}}),
+        )
+    } else {
+        generation_error(Some(status), &raw)
+    };
     Err(ncore::Error::Provider(ncore::core::ProviderError::parse(
         ncore::Format::AnthropicMessages,
         Some(status),
