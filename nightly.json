@@ -1,11 +1,11 @@
 {
-    "version":  "0.1.3-nightly.261130",
-    "notes":  "- Added the Claude Chat provider: sign in with your Claude account cookies, any subscription works\n- All network traffic of the app now goes through one shared proxy gateway\n- The usage popup shows an estimated context size for chats that have no exact number yet, and provider quotas appear before a chat is started\n- Fixed the mention and command list position when typing multi-line messages, and an extra empty line after a trailing line break\n- Models from AgentRouter now report a 900K context window\n- Fixed settings overlapping the terminal divider and tightened the usage popup spacing",
-    "pub_date":  "2026-11-29T22:39:07Z",
+    "version":  "0.1.3",
+    "notes":  "- Added the Claude Chat provider: sign in by pasting your Claude account cookies, any subscription works\n- Accounts and keys can be turned off with a switch: they stay saved but are not used or checked\n- Provider settings got a search field and numbered accounts; a provider is highlighted when all its enabled accounts have failed\n- Context compaction now shows its progress and the result, and a stopped compaction leaves a mark in the chat\n- The model list is available right at launch, and quotas appear before a chat is started\n- The usage popup shows an estimated context size for chats that have no exact number yet\n- All network traffic of the app now goes through one shared proxy gateway\n- Fixed the mention and command list position and caret scrolling when typing multi-line messages\n- Text is now drawn in grayscale, without colour fringes on dark backgrounds\n- Models from AgentRouter now report a 900K context window\n- Fixed settings overlapping the terminal divider and tightened the usage popup spacing",
+    "pub_date":  "2026-12-02T06:43:06Z",
     "platforms":  {
                       "windows-x86_64":  {
-                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVG1BM0lhZVFnb3RGc2NBdHh6ZUhBNVdGcGZldmxkTzYxUFR1VkFCZEhCZDRXVXdkVzAwZ3dQSnNDS1ZKYUJZc1U2NFlzOU15UGhVZHVVUngyVm1iT2FvRDFqa2hpNEF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTkxNjc1CWZpbGU6bmFidWNvZGUtaW5zdGFsbGVyLmV4ZQl2ZXJzaW9uOjAuMS4zLW5pZ2h0bHkuMjYxMTMwCkNnU1hVRUhqSXE5emZDNzlIZGtPS3BhWkM1UkE3UUw5blIvS0NiNWhZdmh5aXNvMzJqWXJRbVlKMXFlQlNxc0JLZXM4Q0ZnOWV2YWo3SVRQelRXa0N3PT0K",
-                                             "url":  "https://github.com/Koleso333/NabuCode/releases/download/v0.1.3-nightly.261130/nabucode-installer.exe"
+                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVG1BM0lhZVFnb3BObnpOTzVEZ25XdWJkeERjRCtRN095WGxVbXE3bXpzV0Zxd0RkMklxNG9ONEcwU1VNU0h5YXd4R0lpT2ZHWWJuZVFUTUJkNmJZVVRXbFk2YUVFRWdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTkzMzI2CWZpbGU6bmFidWNvZGUtaW5zdGFsbGVyLmV4ZQl2ZXJzaW9uOjAuMS4zCkhMZGthSzBWUEJLRkY3a3dlWE9iMEk3Zldld0ZZWEc4eno3clh0b3BvR2RMcTgwTEV6KzZKM1o0UlFaNjNyd09EMjQ2N2t5QU1tZUoxWHlFUDVsV0J3PT0K",
+                                             "url":  "https://github.com/Koleso333/NabuCode/releases/download/v0.1.3/nabucode-installer.exe"
                                          }
                   }
 }
