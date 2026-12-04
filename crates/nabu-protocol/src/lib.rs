@@ -64,6 +64,9 @@ pub enum Request {
     CustomProvider { id: String },
     SaveCustomProvider(SaveCustomProvider),
     RemoveCustomProvider { id: String },
+    ProbeCustomProvider(ProbeCustomProvider),
+    /// Checks every key of a custom provider; statuses come with `ProviderUpdated`.
+    CheckCustomKeys { id: String },
     AntigravityAccounts,
     AntigravityLogin,
     AntigravityRemove { email: String },
@@ -352,6 +355,7 @@ pub enum ServerMessage {
 pub enum Reply {
     ServerInfo(ServerInfo),
     CustomProvider(CustomProvider),
+    CustomProbe(CustomProbe),
     Providers(Vec<Provider>),
     Catalog(Vec<ProviderEntry>),
     Usage(Vec<UsageBar>),
@@ -693,44 +697,85 @@ pub enum ProviderProtocol {
     Gemini,
 }
 
+/// How much of a custom provider the user sets by hand.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CustomKind {
+    /// Address and key; the protocol and models are found by the server and re-read on every start.
+    Auto,
+    #[default]
+    Standard,
+    /// Several keys, headers and a protocol per model.
+    Advanced,
+}
+
+/// A model of a custom provider; a limit of 0 is unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomModel {
     pub id: String,
-    pub family: String,
-    pub developer: String,
-    pub version: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub context: u64,
+    /// Most tokens a request may send, when the provider caps it below the context.
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub images: bool,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    /// Overrides the provider's protocol for this model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manual_family: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manual_developer: Option<bool>,
+    pub protocol: Option<ProviderProtocol>,
+}
+
+fn turned_on() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomProviderConfig {
+    /// Empty for a new provider: the server makes one from the name.
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub kind: CustomKind,
     pub protocol: ProviderProtocol,
     pub base_url: String,
+    #[serde(default = "turned_on")]
     pub smart_routing: bool,
     pub models: Vec<CustomModel>,
+    #[serde(default)]
     pub headers: std::collections::BTreeMap<String, String>,
+}
+
+/// A saved API key: never sent back whole.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomKey {
+    pub id: String,
+    /// Start and end of the key, like `sk-polza-…a91f`.
+    pub hint: String,
+    pub status: AccountStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomProvider {
     #[serde(flatten)]
     pub config: CustomProviderConfig,
-    pub keys: Vec<String>,
+    pub keys: Vec<CustomKey>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 pub enum CustomKeyInput {
+    /// A saved key by its id.
     Keep(String),
     Value(String),
-    Env(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -739,6 +784,31 @@ pub struct SaveCustomProvider {
     pub config: CustomProviderConfig,
     pub keys: Vec<CustomKeyInput>,
     pub edit: bool,
+}
+
+/// Asks a custom provider's address for its models; without `protocol` the protocol is found too.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeCustomProvider {
+    /// A saved provider whose key is used when `key` is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<ProviderProtocol>,
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+}
+
+/// What a probe found: the address to save, which may differ from the typed one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomProbe {
+    pub protocol: ProviderProtocol,
+    pub base_url: String,
+    pub models: Vec<CustomModel>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

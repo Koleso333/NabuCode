@@ -24,12 +24,12 @@ import { describeEditor, findEditors, revealInExplorer, type Editor } from "./fi
 import { copyText } from "./chat/copy";
 import { channelName, checkUpdates, foundUpdate, installUpdate, releaseName, setUpdateChannel, updateChannel, updateChannels, updatesSupported, type UpdateChannel } from "./updates";
 
-export type SettingsTab = "general" | "personalization" | "shortcuts" | "compaction" | "skills" | "browser" | "providers" | "models";
+export type SettingsTab = "general" | "personalization" | "shortcuts" | "compaction" | "skills" | "browser" | "providers" | "models" | "proxy";
 
 const tabs: { group?: keyof Dictionary["settings"]["groups"]; items: { id: SettingsTab; icon: string }[] }[] = [
   { items: [{ id: "general", icon: "sliders" }, { id: "personalization", icon: "brush" }, { id: "shortcuts", icon: "keyboard" }] },
   { group: "agent", items: [{ id: "compaction", icon: "sliders" }, { id: "skills", icon: "bolt" }, { id: "browser", icon: "globe" }] },
-  { group: "server", items: [{ id: "providers", icon: "providers" }, { id: "models", icon: "models" }] },
+  { group: "server", items: [{ id: "providers", icon: "providers" }, { id: "models", icon: "models" }, { id: "proxy", icon: "globe" }] },
 ];
 
 export function SettingsNav(props: { tab: SettingsTab; onTab: (tab: SettingsTab) => void; onBack: () => void }) {
@@ -60,6 +60,7 @@ export function SettingsPanel(props: { tab: SettingsTab; directory: string }) {
     <Show when={props.tab === "browser"}><BrowserPage /></Show>
     <Show when={props.tab === "providers"}><ProvidersPage /></Show>
     <Show when={props.tab === "models"}><ModelsPage /></Show>
+    <Show when={props.tab === "proxy"}><ProxyPage /></Show>
   </div>;
 }
 
@@ -81,7 +82,7 @@ const menuStyle = (position: MenuPosition) => ({
   top: position.top === undefined ? undefined : `${position.top}px`, bottom: position.bottom === undefined ? undefined : `${position.bottom}px`,
 });
 
-function Choice<T extends string>(props: {
+export function Choice<T extends string>(props: {
   options: T[]; value: T; label: string; name?: (value: T) => string; icon?: (value: T) => string;
   onChange?: (value: T) => void; onPreview?: (value: T) => void; onPreviewEnd?: () => void;
 }) {
@@ -481,6 +482,33 @@ function ChromeExtensionSection() {
       </Show>
     </Section>
   </Show>;
+}
+
+type ProxyConfig = { manual: boolean; host: string; port: number };
+type ProxyMode = "auto" | "manual";
+
+function ProxyPage() {
+  const text = () => tr().settings.proxy;
+  const [config, setConfig] = createSignal<ProxyConfig>({ manual: false, host: "", port: 0 });
+  onMount(() => void invoke<ProxyConfig>("proxy_config").then(setConfig, showFailure));
+  const save = (next: ProxyConfig) => {
+    setConfig(next);
+    void invoke("proxy_save", { config: next }).catch(showFailure);
+  };
+  return <Page title={tr().settings.tabs.proxy}>
+    <Section note={text().note}>
+      <TextRow text={text().mode}>
+        <Choice<ProxyMode> label={text().mode.title} options={["auto", "manual"]} value={config().manual ? "manual" : "auto"}
+          name={id => text().modes[id]} onChange={id => save({ ...config(), manual: id === "manual" })} />
+      </TextRow>
+      <Show when={config().manual}>
+        <Row title={text().host}><TextBox label={text().host} placeholder="127.0.0.1" value={config().host} width={200}
+          onChange={value => save({ ...config(), host: value.trim() })} /></Row>
+        <Row title={text().port}><TextBox label={text().port} type="number" placeholder="16400" value={config().port ? String(config().port) : ""} width={100}
+          onChange={value => save({ ...config(), port: Math.min(65535, Math.max(0, Math.round(Number(value) || 0))) })} /></Row>
+      </Show>
+    </Section>
+  </Page>;
 }
 
 function CompactionPage() {

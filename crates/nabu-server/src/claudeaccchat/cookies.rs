@@ -41,33 +41,11 @@ pub(super) fn import(raw: &str) -> Result<Vec<StoredCookie>, String> {
     if raw.len() > 65536 {
         return Err("Cookie input is too large".into());
     }
-    let raw = raw.trim();
-    let raw = raw.strip_prefix("Cookie:").unwrap_or(raw).trim();
-    let raw = if raw.starts_with("sk-ant-") {
-        format!("sessionKey={raw}")
+    let cookies = if raw.contains('\t') {
+        import_netscape(raw)?
     } else {
-        raw.to_owned()
+        import_header(raw)?
     };
-    let mut cookies = Vec::new();
-    for part in raw.split(';') {
-        let parsed = Cookie::parse(part.trim().to_owned()).map_err(|_| "Invalid Cookie header")?;
-        if parsed.name().is_empty()
-            || parsed
-                .name()
-                .chars()
-                .any(|c| !c.is_ascii_alphanumeric() && !"_-".contains(c))
-            || parsed.value().chars().any(|c| c.is_control())
-        {
-            return Err("Invalid cookie name or value".into());
-        }
-        cookies.push(StoredCookie {
-            name: parsed.name().into(),
-            value: parsed.value().into(),
-            path: "/".into(),
-            domain: "claude.ai".into(),
-            expires: None,
-        });
-    }
     if !cookies
         .iter()
         .any(|c| matches!(c.name.as_str(), "sessionKey" | "sessionKeyV3") && !c.value.is_empty())
@@ -75,6 +53,59 @@ pub(super) fn import(raw: &str) -> Result<Vec<StoredCookie>, String> {
         return Err("Provide sessionKey/sessionKeyV3 or a complete Cookie header".into());
     }
     Ok(cookies)
+}
+
+fn import_header(raw: &str) -> Result<Vec<StoredCookie>, String> {
+    let raw = raw.trim();
+    let raw = raw.strip_prefix("Cookie:").unwrap_or(raw).trim();
+    let raw = if raw.starts_with("sk-ant-") {
+        format!("sessionKey={raw}")
+    } else {
+        raw.to_owned()
+    };
+    raw.split(';')
+        .map(|part| {
+            let parsed = Cookie::parse(part.trim().to_owned()).map_err(|_| "Invalid Cookie header")?;
+            stored(parsed.name(), parsed.value(), "/")
+        })
+        .collect()
+}
+
+/// Cookie export file from browser extensions and curl: tab-separated, seven fields per line.
+fn import_netscape(raw: &str) -> Result<Vec<StoredCookie>, String> {
+    let mut cookies = Vec::new();
+    for line in raw.lines() {
+        let line = line.trim_end_matches('\r');
+        let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<_> = line.split('\t').collect();
+        let [domain, _, path, _, _, name, value] = fields[..] else {
+            return Err("Invalid cookie file line".into());
+        };
+        if domain.trim_start_matches('.') == "claude.ai" {
+            cookies.push(stored(name, value, path)?);
+        }
+    }
+    Ok(cookies)
+}
+
+fn stored(name: &str, value: &str, path: &str) -> Result<StoredCookie, String> {
+    if name.is_empty()
+        || name.chars().any(|c| !c.is_ascii_alphanumeric() && !"_-".contains(c))
+        || value.chars().any(|c| c.is_control())
+        || !path.starts_with('/')
+    {
+        return Err("Invalid cookie name or value".into());
+    }
+    Ok(StoredCookie {
+        name: name.into(),
+        value: value.into(),
+        path: path.into(),
+        domain: "claude.ai".into(),
+        expires: None,
+    })
 }
 
 pub(super) fn apply(saved: &mut SavedAccount, value: &str) -> bool {

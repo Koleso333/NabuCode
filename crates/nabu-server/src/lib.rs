@@ -177,6 +177,9 @@ impl Server {
         };
         let keys = registry.enabled(ProviderAuth::Key);
         tokio::join!(accounts, join_all(keys.iter().map(|handle| handle.check_all())));
+        if self.models.custom.refresh_auto(&self.models.core, &self.models.known()).await {
+            let _ = self.events.send(Event::ProvidersChanged);
+        }
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
@@ -220,6 +223,22 @@ impl Server {
             Request::SaveCustomProvider(provider) => {
                 self.models.custom.save(provider).map_err(failed)?;
                 let _ = self.events.send(Event::ProvidersChanged);
+                done
+            }
+            Request::ProbeCustomProvider(probe) => {
+                let known = self.models.known();
+                self.models.custom.probe(&self.models.core, &known, probe).await.map(Reply::CustomProbe).map_err(failed)
+            }
+            Request::CheckCustomKeys { id } => {
+                self.models.custom.get(&id).map_err(failed)?;
+                let models = self.models.clone();
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    let notify = || {
+                        let _ = events.send(Event::ProviderUpdated { provider: id.clone() });
+                    };
+                    let _ = models.custom.check_keys(&models.core, &id, notify).await;
+                });
                 done
             }
             Request::RemoveCustomProvider { id } => {

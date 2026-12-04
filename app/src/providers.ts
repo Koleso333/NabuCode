@@ -1,11 +1,13 @@
 import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import type { Account, ProviderEntry, UsageBar } from "@nabu/protocol";
+import type { Account, CustomProvider, ProviderEntry, UsageBar } from "@nabu/protocol";
 import { onConnected, onServerEvent, request } from "./server";
 
 const [entries, setEntries] = createStore<ProviderEntry[]>([]);
 const [accounts, setAccounts] = createStore<Record<string, Account[]>>({});
 const [usage, setUsage] = createStore<Record<string, UsageBar[]>>({});
+// Settings of custom providers, kept ahead so their page opens filled in
+const [customs, setCustoms] = createStore<Record<string, CustomProvider>>({});
 // Providers whose accounts and usage are on screen, refreshed on every change
 const watched = new Set<string>();
 const loginListeners = new Set<(provider: string, message: string) => void>();
@@ -31,10 +33,18 @@ export const catalog = () => entries;
 export const accountsOf = (id: string) => accounts[id] ?? [];
 export const usageOf = (id: string) => ready() ? usage[id] ?? [] : [];
 export const entryOf = (id: string) => catalog().find(entry => entry.id === id);
+export const customOf = (id: string): CustomProvider | undefined => customs[id];
+
+export async function loadCustom(id: string) {
+  const provider = await request("customProvider", { id }).catch(() => undefined);
+  if (provider) setCustoms(id, reconcile(provider));
+}
 
 async function loadCatalog() {
   const list = await request("providerCatalog").catch(() => undefined);
-  if (list) setEntries(reconcile(list, { key: "id" }));
+  if (!list) return;
+  setEntries(reconcile(list, { key: "id" }));
+  list.filter(entry => entry.auth === "custom").forEach(entry => void loadCustom(entry.id));
 }
 
 async function refresh(id: string) {

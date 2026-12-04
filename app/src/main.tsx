@@ -11,7 +11,7 @@ import { preferences, setPreference } from "./preferences";
 import { contextUsage, createDemo, demoContextParts, demoUsage, models, type Model, type Project, type Session } from "./data";
 import type { Prompt } from "@nabu/protocol";
 import { barFraction, Usage } from "./usage";
-import { entryOf, providersLoaded, providersReady, usageOf, watchProvider } from "./providers";
+import { providersLoaded, providersReady, usageOf, watchProvider } from "./providers";
 import { openProviderPage } from "./settings-providers";
 import { chosenEffort, chosenFast, chosenModel, contextOf, effortFor, keyOf, modelRef, pickEffort, pickFast, pickModel } from "./composer-model";
 import { EffortPicker, effortName } from "./effort-picker";
@@ -263,7 +263,7 @@ function App() {
     const contextFraction = window && window.limit > 0 ? window.used / window.limit : 0;
     return Math.max(contextFraction, ...usageBars().map(barFraction));
   };
-  const providerPage = () => panelMode || entryOf(model().provider.id)?.auth === "custom" ? undefined : () => {
+  const providerPage = () => panelMode ? undefined : () => {
     openSettings();
     setSettingsTab("providers");
     openProviderPage(model().provider.id);

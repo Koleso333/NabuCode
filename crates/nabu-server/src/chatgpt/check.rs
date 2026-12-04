@@ -211,7 +211,7 @@ mod tests {
         let m = crate::models::openai_model(&entry).unwrap();
         assert_eq!(
             (m.id.as_str(), m.name.as_str(), m.context, m.images, m.fast),
-            ("gpt-6.1-sol", "GPT-6.1-Sol", 500_000, true, true)
+            ("gpt-6.1-sol", "GPT 6.1 Sol", 500_000, true, true)
         );
         assert_eq!(m.efforts, ["low", "ultra"]);
         let mut models: Vec<Model> = ["GPT-6.1-Sol", "GPT-6.1 Terra", "GPT-6-Sol", "GPT-5.6-Luna"]

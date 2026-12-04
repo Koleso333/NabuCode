@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "everyend-tauri"
-version = "0.1.3"
+version = "0.1.4-nightly.261205"
 dependencies = [
  "base64 0.22.1",
  "mime_guess",
@@ -2294,13 +2294,15 @@ version = "0.1.2"
 dependencies = [
  "base64 0.23.1",
  "percent-encoding",
+ "serde",
+ "serde_json",
  "tokio",
  "url",
 ]
 
 [[package]]
 name = "nabu-protocol"
-version = "0.1.3"
+version = "0.1.4-nightly.261205"
 dependencies = [
  "serde",
  "serde_json",

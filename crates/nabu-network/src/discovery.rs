@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-fn valid(value: &str) -> bool {
+pub(crate) fn valid(value: &str) -> bool {
     url::Url::parse(value).is_ok_and(|url| {
         matches!(url.scheme(), "http" | "socks5" | "socks5h")
             && url.host_str().is_some()
@@ -97,6 +97,10 @@ fn is_client(name: &str) -> bool {
 }
 
 pub(crate) fn resolve() -> Option<String> {
+    let config = crate::config::load();
+    if config.manual {
+        return config.url();
+    }
     let explicit = [
         "NABUCODE_UPSTREAM_PROXY",
         "HTTPS_PROXY",

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Server, api_keys::ApiKeyAccounts, failed};
 
 /// Built-in providers in the order they are offered.
-const BUILTIN: [(&str, &str, ProviderAuth); 13] = [
+pub(crate) const BUILTIN: [(&str, &str, ProviderAuth); 13] = [
     ("claude-account", "Claude", ProviderAuth::Account),
     ("claudeaccchat", "Claude Chat", ProviderAuth::Account),
     ("chatgpt-account", "ChatGPT", ProviderAuth::Account),
@@ -352,11 +352,11 @@ impl Server {
         });
         let custom = self.models.custom.catalog().into_iter().map(|provider| ProviderEntry {
             enabled: self.switches.enabled(&provider.id),
+            failed: self.models.custom.failed(&provider.id),
             id: provider.id,
             name: provider.name,
             auth: ProviderAuth::Custom,
             accounts: 1,
-            failed: false,
         });
         builtin.chain(custom).collect()
     }

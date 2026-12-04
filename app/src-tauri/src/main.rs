@@ -21,6 +21,16 @@ fn server_status(sidecar: tauri::State<Sidecar>) -> Status {
 }
 
 #[tauri::command]
+fn proxy_config() -> nabu_network::Config {
+    nabu_network::load_config()
+}
+
+#[tauri::command]
+fn proxy_save(config: nabu_network::Config) -> Result<(), String> {
+    nabu_network::save_config(&config)
+}
+
+#[tauri::command]
 fn server_restart(sidecar: tauri::State<Sidecar>) {
     sidecar.restart();
 }
@@ -147,7 +157,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![app_version, server_status, server_restart, start_folder, project_root, theme_choice, open_project, show_main, fonts::font_catalog, fonts::font_install, dropped::dropped_items, dropped::read_dropped, dropped::clipboard_files, editors::editors, editors::editor_info, editors::open_in_editor, editors::reveal_in_explorer, updates::updates_supported, updates::update_check, updates::update_install, updates::update_cancel])
+        .invoke_handler(tauri::generate_handler![app_version, server_status, server_restart, proxy_config, proxy_save, start_folder, project_root, theme_choice, open_project, show_main, fonts::font_catalog, fonts::font_install, dropped::dropped_items, dropped::read_dropped, dropped::clipboard_files, editors::editors, editors::editor_info, editors::open_in_editor, editors::reveal_in_explorer, updates::updates_supported, updates::update_check, updates::update_install, updates::update_cancel])
         .run(tauri::generate_context!())
         .expect("failed to run NabuCode");
 }

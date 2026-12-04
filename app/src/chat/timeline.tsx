@@ -147,7 +147,7 @@ function DiffSummary(props: { id: string; tools: ToolPart[] }) {
   </Show>;
 }
 
-function TurnView(props: { chat: Chat; turn: Accessor<Turn | undefined>; last: boolean; height?: number; onOpen: (chatId: string) => void }) {
+function TurnView(props: { chat: Chat; turn: Accessor<Turn | undefined>; last: boolean; height?: number; watch: (turn: HTMLElement) => void; onOpen: (chatId: string) => void }) {
   const turn = () => props.turn()!;
   const busy = () => props.last && props.chat.busy;
   const itemsOf = (message: Message) => message.parts.filter(visible).map(part => ({ part, message }));
@@ -188,8 +188,9 @@ function TurnView(props: { chat: Chat; turn: Accessor<Turn | undefined>; last: b
   };
   const edits = createMemo(() => busy() || !preferences.chat.diffSummary ? [] : items().flatMap(item => item.part.type === "tool" && (item.part.tool === "edit" || item.part.tool === "write") ? [item.part] : []));
 
-  return <div class="turn" classList={{ settled: !props.last }} data-turn={turn().user.id}
-    style={props.height ? { "contain-intrinsic-size": `auto ${props.height}px` } : undefined}>
+  // Read again when the turn settles, so it takes the height it had as the last one
+  return <div ref={props.watch} class="turn" classList={{ settled: !props.last }} data-turn={turn().user.id}
+    style={!props.last && props.height ? { "contain-intrinsic-size": `auto ${props.height}px` } : undefined}>
     <UserMessage message={turn().user} />
     <div class="turn-reply">
       <For each={keys()}>{key => {
@@ -231,17 +232,26 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
   let clicked = 0;
   let width = 0;
   let pinned = -1;
+  let natural = 0;
 
   const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
-  // The column never gets shorter than what is on screen: collapsing a tool can't drag the view up
-  const holdBottom = () => { content.style.minHeight = `${scroller.scrollTop + scroller.clientHeight}px`; };
+  const padding = () => parseFloat(getComputedStyle(content).paddingBottom);
+  // The column never gets shorter than what is on screen: collapsing a tool can't drag the view up.
+  // The room under the messages stays outside the floor, so the composer or a question shrinking frees it at once
+  const holdBottom = () => { content.style.minHeight = `calc(${scroller.scrollTop + scroller.clientHeight - padding()}px + var(--chat-pad))`; };
   // Held only from a press in the chat: turns resizing on their own must not leave empty space below
   const held = () => !!content.style.minHeight;
+  const release = () => { content.style.minHeight = ""; };
+  // Where the messages and the room under them end, whatever the floor holds
+  const naturalHeight = () => {
+    const last = content.lastElementChild as HTMLElement | null;
+    return (last ? last.offsetTop + last.offsetHeight : 0) + padding();
+  };
   // Text reflows when the column width changes; the old floor would leave empty space below the messages
   const releaseOnReflow = () => {
     if (content.clientWidth === width) return;
     width = content.clientWidth;
-    content.style.minHeight = "";
+    release();
   };
   const follow = () => {
     scroller.scrollTop = scroller.scrollHeight;
@@ -271,17 +281,38 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
   });
 
   // Follows the bottom while the user stays there; what the user expands stays where it is
+  const observer = new ResizeObserver(entries => {
+    releaseOnReflow();
+    rememberLast(entries);
+    const before = natural;
+    natural = naturalHeight();
+    if (performance.now() - clicked < 300) stick = nearBottom();
+    else {
+      // Shrinking on its own (steps folding, a question closing) must not leave the floor's empty space on screen
+      if (natural < before) release();
+      if (stick) follow();
+    }
+    if (held()) holdBottom();
+    // A page shorter than the screen gives nothing to scroll, so the next one comes right away
+    if (scroller.scrollTop < 400) showOlder();
+  });
+  // Under the floor the column keeps its size, so the turns are watched one by one
+  const watchTurn = (turn: HTMLElement) => {
+    observer.observe(turn);
+    onCleanup(() => observer.unobserve(turn));
+  };
+  // The last turn is laid out in full; once settled off screen it would shrink to a guess, so it takes this height
+  const rememberLast = (entries: ResizeObserverEntry[]) => {
+    for (const { target } of entries) {
+      const turn = target as HTMLElement;
+      if (turn.dataset.turn && !turn.classList.contains("settled")) turnHeights.set(turn.dataset.turn, turn.offsetHeight);
+    }
+  };
+
   onMount(() => {
     width = content.clientWidth;
-    const observer = new ResizeObserver(() => {
-      releaseOnReflow();
-      if (performance.now() - clicked < 300) stick = nearBottom();
-      else if (stick) follow();
-      if (held()) holdBottom();
-      // A page shorter than the screen gives nothing to scroll, so the next one comes right away
-      if (scroller.scrollTop < 400) showOlder();
-    });
-    observer.observe(content);
+    // The border box also changes with the room under the messages, so a growing composer keeps the bottom in view
+    observer.observe(content, { box: "border-box" });
     observer.observe(scroller);
     const view = views.get(props.chatId);
     const anchor = view && content.querySelector<HTMLElement>(`[data-turn="${CSS.escape(view.turn)}"]`);
@@ -289,14 +320,18 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
       stick = false;
       scroller.scrollTop = anchor.offsetTop - view.offset;
     } else follow();
+    natural = naturalHeight();
     onCleanup(() => {
       observer.disconnect();
       for (const turn of content.querySelectorAll<HTMLElement>(".turn")) if (turn.offsetHeight) turnHeights.set(turn.dataset.turn!, turn.offsetHeight);
     });
   });
-  // A new turn at the bottom brings the view down; older ones loaded above do not
+  // A new turn at the bottom brings the view down to it, not to an old floor; older ones loaded above do not
   const lastKey = createMemo(() => keys().at(-1));
-  createEffect(on(lastKey, () => { stick = true; }, { defer: true }));
+  createEffect(on(lastKey, () => {
+    stick = true;
+    release();
+  }, { defer: true }));
 
   return <>
     <Show when={chat()?.parentId}>
@@ -309,7 +344,7 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
       onPointerDown={() => { clicked = performance.now(); holdBottom(); }} onClick={() => { clicked = performance.now(); }}>
       <div ref={content} class="chat-column">
         <Show when={chat()}>{current => <For each={keys()}>{(key, index) =>
-          <TurnView chat={current()} turn={() => byKey().get(key)} last={index() === keys().length - 1} height={turnHeights.get(key)} onOpen={props.onOpen} />}</For>}</Show>
+          <TurnView chat={current()} turn={() => byKey().get(key)} last={index() === keys().length - 1} height={turnHeights.get(key)} watch={watchTurn} onOpen={props.onOpen} />}</For>}</Show>
       </div>
     </div>
   </>;

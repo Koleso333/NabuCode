@@ -619,7 +619,9 @@ async fn background_usage_updates_without_erasing_sse_cache_on_free() {
         accounts.list()[0].status,
         AccountStatus::Limit { .. }
     ));
-    *mock.usage.lock().unwrap() = json!({"five_hour":{"utilization":20.0,"resets_at":reset}});
+    // Usage only drops in a new window, so the reading after the limit has a later reset
+    let next = (chrono::Utc::now() + chrono::Duration::hours(6)).to_rfc3339();
+    *mock.usage.lock().unwrap() = json!({"five_hour":{"utilization":20.0,"resets_at":next}});
     accounts.check_all().await;
     assert!(matches!(accounts.list()[0].status, AccountStatus::Work));
     std::fs::remove_dir_all(root).unwrap();
@@ -1383,4 +1385,26 @@ async fn server_failover_on_sse_usage_limit_after_partial_text() {
     );
     drop(server);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn import_picks_chat_organization_over_api_console() {
+    let api = json!({"organization":{"uuid":"api","capabilities":["api","api_individual"]}});
+    let chat = json!({"organization":{"uuid":"chat","capabilities":["chat","claude_max"]}});
+    let members = [api.clone(), chat.clone()];
+    assert_eq!(chat_member(&members, "missing").unwrap(), &chat);
+    assert_eq!(chat_member(&members, "api").unwrap(), &chat);
+    assert_eq!(chat_member(&[api.clone()], "missing").unwrap(), &api);
+}
+
+#[test]
+fn netscape_cookie_file_is_imported() {
+    let file = "# Netscape HTTP Cookie File\r\n\
+        .claude.ai\tTRUE\t/\tTRUE\t9999999999\tsessionKey\tsession-key-x\r\n\
+        #HttpOnly_.claude.ai\tTRUE\t/\tTRUE\t0\tlastActiveOrg\torg\n\
+        .example.com\tTRUE\t/\tTRUE\t0\tother\ty\n\n";
+    let imported = cookies::import(file).unwrap();
+    let header = cookies::header(&imported, "/");
+    assert_eq!(header, "sessionKey=session-key-x; lastActiveOrg=org");
+    assert!(cookies::import(".claude.ai\tTRUE\t/\tsessionKey\tx").is_err());
 }

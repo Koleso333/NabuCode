@@ -117,6 +117,15 @@ impl Models {
 
     /// Connected providers, in the order the UI lists them.
     pub fn providers(&self) -> Vec<Provider> {
+        self.builtin().into_iter().chain(self.custom.catalog()).filter(|provider| self.switches.enabled(&provider.id)).collect()
+    }
+
+    /// Models of the built-in providers, switched on or not; they fill limits custom providers don't tell.
+    pub fn known(&self) -> Vec<Model> {
+        self.builtin().into_iter().flat_map(|provider| provider.models).collect()
+    }
+
+    fn builtin(&self) -> Vec<Provider> {
         [
             self.claude.provider(),
             self.claudeaccchat.provider(),
@@ -134,8 +143,6 @@ impl Models {
         ]
         .into_iter()
         .flatten()
-        .chain(self.custom.catalog())
-        .filter(|provider| self.switches.enabled(&provider.id))
         .collect()
     }
 
@@ -332,13 +339,15 @@ pub(crate) fn openai_model(info: &serde_json::Value) -> Option<Model> {
     let images = info["input_modalities"]
         .as_array()
         .is_none_or(|m| m.iter().any(|v| v == "image"));
+    let shown = info["display_name"].as_str().or_else(|| info["name"].as_str());
+    // Ready names are kept, except GPT ones that come as `GPT-6-Luna`.
+    let name = match shown {
+        Some(name) if !name.to_lowercase().starts_with("gpt-") => name.to_owned(),
+        _ => pretty_name(shown.unwrap_or(id)),
+    };
     Some(Model {
         id: id.to_owned(),
-        name: info["display_name"]
-            .as_str()
-            .or_else(|| info["name"].as_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| openai_name(id)),
+        name,
         family: "gpt".into(),
         efforts: info["supported_reasoning_levels"]
             .as_array()
@@ -356,19 +365,37 @@ pub(crate) fn openai_model(info: &serde_json::Value) -> Option<Model> {
     })
 }
 
-fn openai_name(id: &str) -> String {
-    id.split('-')
-        .map(|word| {
-            if word == "gpt" {
-                return "GPT".into();
-            }
-            let mut chars = word.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_uppercase().chain(chars).collect()
-            })
-        })
+/// Readable name from a raw id or provider name: `z-ai/glm-5.3-flash` → `GLM 5.3 Flash`.
+pub(crate) fn pretty_name(raw: &str) -> String {
+    let name = raw.rsplit('/').next().unwrap_or(raw);
+    name.split(['-', '_', ' '])
+        .filter(|word| !word.is_empty())
+        .map(pretty_word)
         .collect::<Vec<_>>()
-        .join("-")
+        .join(" ")
+}
+
+fn pretty_word(word: &str) -> String {
+    let lower = word.to_lowercase();
+    match lower.as_str() {
+        "gpt" | "glm" | "oss" | "it" | "vl" | "xs" => lower.to_uppercase(),
+        "deepseek" => "DeepSeek".into(),
+        "minimax" => "MiniMax".into(),
+        _ if is_size(&lower) => lower.to_uppercase(),
+        _ if word.chars().any(char::is_uppercase) => word.into(),
+        _ => {
+            let mut chars = word.chars();
+            chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+        }
+    }
+}
+
+/// Parameter counts like `4b`, `120b`, `a55b`.
+fn is_size(word: &str) -> bool {
+    let digits = word.strip_prefix('a').unwrap_or(word);
+    digits.strip_suffix(['b', 'm', 't']).is_some_and(|n| {
+        n.starts_with(|c: char| c.is_ascii_digit()) && n.chars().all(|c| c.is_ascii_digit() || c == '.')
+    })
 }
 
 #[cfg(test)]
@@ -412,5 +439,26 @@ mod tests {
                 ("Claude Haiku 4.5", false),
             ]
         );
+    }
+
+    #[test]
+    fn raw_names_become_readable() {
+        let names = [
+            ("google/gemma-3-4b-it", "Gemma 3 4B IT"),
+            ("z-ai/glm-5.3-flash", "GLM 5.3 Flash"),
+            ("moonshotai/kimi-k3.1-pro", "Kimi K3.1 Pro"),
+            ("poolside/laguna-xs-2.1", "Laguna XS 2.1"),
+            ("minimaxai/minimax-m3.1-flash", "MiniMax M3.1 Flash"),
+            ("nvidia/nemotron-3-ultra-550b-a55b", "Nemotron 3 Ultra 550B A55B"),
+            ("Deepseek-V4.1-Flash", "DeepSeek V4.1 Flash"),
+            ("GLM-5.4", "GLM 5.4"),
+            ("Hy4 flash", "Hy4 Flash"),
+            ("gpt-6.1-sol", "GPT 6.1 Sol"),
+            ("GPT-6-Luna", "GPT 6 Luna"),
+            ("gpt-oss-120b", "GPT OSS 120B"),
+        ];
+        for (raw, shown) in names {
+            assert_eq!(pretty_name(raw), shown);
+        }
     }
 }

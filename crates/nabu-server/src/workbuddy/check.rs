@@ -86,7 +86,7 @@ fn model(model: &NativeModel) -> Model {
     };
     Model {
         id: model.id.clone(),
-        name: format!("{}{}", model.name, if model.free { " (Free)" } else { "" }),
+        name: format!("{}{}", crate::models::pretty_name(&model.name), if model.free { " (Free)" } else { "" }),
         family: family.into(),
         efforts: model.reasoning.efforts.clone(),
         context: raw

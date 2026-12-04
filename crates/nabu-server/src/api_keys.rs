@@ -1226,7 +1226,7 @@ fn gemini_model(info: &Value) -> Option<Model> {
     })
 }
 
-fn gemini_efforts(id: &str, thinking: Option<bool>) -> &'static [&'static str] {
+pub(crate) fn gemini_efforts(id: &str, thinking: Option<bool>) -> &'static [&'static str] {
     if thinking == Some(false) {
         return &[];
     }
@@ -1499,7 +1499,7 @@ mod tests {
                 ("gpt-5.6-sol", false),
             ]
         );
-        assert!(provider.models.iter().any(|m| m.name == "GPT-6.1-Sol"));
+        assert!(provider.models.iter().any(|m| m.name == "GPT 6.1 Sol"));
         {
             let seen = net.seen.lock().unwrap();
             assert_eq!(seen.len(), 4);

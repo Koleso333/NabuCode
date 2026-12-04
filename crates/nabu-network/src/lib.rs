@@ -1,5 +1,8 @@
+mod config;
 mod discovery;
 mod relay;
+
+pub use config::{Config, load as load_config, save as save_config};
 
 use std::sync::LazyLock;
 

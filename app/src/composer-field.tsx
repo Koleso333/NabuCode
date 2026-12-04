@@ -31,40 +31,53 @@ function readMark(node: HTMLElement): Mark {
   return { kind: node.dataset.kind === "command" ? "command" : "skill", name: node.dataset.name ?? "", sign: node.dataset.sign === "@" ? "@" : "/" };
 }
 
-/** The field's text and marks; a line break is "\n" whether the editor made it a character, a <br> or a block. */
+function addText(pieces: Piece[], text: string) {
+  if (!text) return;
+  const last = pieces.at(-1);
+  if (typeof last === "string") pieces[pieces.length - 1] = last + text;
+  else pieces.push(text);
+}
+
+/** The field's text and marks. Each block the editor made (a <div> or <p>, or the text around them) is a line of its own;
+ *  inside it a break is "\n" or a <br>, and the block's last break only keeps an empty last line open, so it is not text. */
 function readPieces(root: HTMLElement): Piece[] {
-  const pieces: Piece[] = [];
-  const add = (text: string) => {
-    if (!text) return;
-    const last = pieces.at(-1);
-    if (typeof last === "string") pieces[pieces.length - 1] = last + text;
-    else pieces.push(text);
+  const blocks: Piece[][] = [];
+  let line: Piece[] | undefined;
+  const close = () => {
+    if (line) blocks.push(dropLastBreak(line));
+    line = undefined;
   };
-  const walk = (parent: Node) => {
-    parent.childNodes.forEach((node, index) => {
-      if (node instanceof Text) return add(node.data.replace(/ /g, " ").replace(/​/g, ""));
-      if (!(node instanceof HTMLElement)) return;
-      if (node.classList.contains("mark")) return void pieces.push(readMark(node));
-      // The editor keeps a last <br> so an ending line break has a line to show
-      if (node.tagName === "BR") return add(index === parent.childNodes.length - 1 && parent === root ? "" : "\n");
-      if (node.tagName === "DIV" || node.tagName === "P") {
-        if (pieces.length) add("\n");
-        return walk(node);
-      }
-      walk(node);
-    });
-  };
+  const walk = (parent: Node) => parent.childNodes.forEach(node => {
+    if (node instanceof Text) {
+      if (node.data) addText(line ??= [], node.data.replace(/\u00a0/g, " ").replace(/\u200b/g, ""));
+      return;
+    }
+    if (!(node instanceof HTMLElement)) return;
+    if (node.classList.contains("mark")) return void (line ??= []).push(readMark(node));
+    if (node.tagName === "BR") return addText(line ??= [], "\n");
+    const block = node.tagName === "DIV" || node.tagName === "P";
+    if (block) close();
+    walk(node);
+    if (block) close();
+  });
   walk(root);
-  // A line break typed at the end gets one more "\n" from Chromium that only keeps the empty last line open
-  if (root.lastChild instanceof Text && root.lastChild.data.endsWith("\n")) dropLastBreak(pieces);
+  close();
+  const pieces: Piece[] = [];
+  blocks.forEach((block, index) => {
+    if (index) addText(pieces, "\n");
+    for (const piece of block) {
+      if (typeof piece === "string") addText(pieces, piece);
+      else pieces.push(piece);
+    }
+  });
   return pieces;
 }
 
-function dropLastBreak(pieces: Piece[]) {
-  const last = pieces.at(-1);
-  if (typeof last !== "string") return;
-  if (last.length > 1) pieces[pieces.length - 1] = last.slice(0, -1);
-  else pieces.pop();
+function dropLastBreak(line: Piece[]) {
+  const last = line.at(-1);
+  if (typeof last === "string" && last.endsWith("\n")) line[line.length - 1] = last.slice(0, -1);
+  if (line.at(-1) === "") line.pop();
+  return line;
 }
 
 function writePieces(root: HTMLElement, pieces: Piece[]) {
@@ -285,8 +298,17 @@ export function ComposerField(props: {
     if (!data) return;
     // A file or folder copied in Explorer may reach the page without a trace, so only plain text is typed in
     const types = data.types;
-    if (types.includes("text/plain") && !types.includes("Files")) document.execCommand("insertText", false, data.getData("text/plain"));
+    if (types.includes("text/plain") && !types.includes("Files")) insertPlain(data.getData("text/plain"));
     else props.onPasteFiles(data);
+  }
+
+  // One text node for the whole text: the editor's insertText makes a block per line, slower with every line
+  function insertPlain(text: string) {
+    const plain = text.replace(/\r\n?/g, "\n");
+    const broken = plain.endsWith("\n");
+    document.execCommand("insertHTML", false, escape(broken ? plain.slice(0, -1) : plain));
+    // A last line break would stay past the caret; the editor's own one puts the caret on the new line
+    if (broken) document.execCommand("insertLineBreak");
   }
 
   // The classic look shows what a mark does while the pointer is over it

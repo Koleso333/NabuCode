@@ -353,9 +353,12 @@ div:has(> .dialog-backdrop) ~ div > .dialog-backdrop { background: transparent; 
 .settings-row:last-child { border-bottom: 0; }
 .settings-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .settings-row-title { color: var(--strong); font-size: 14px; line-height: 20px; }
+/* Ids, addresses and paths have no spaces to break at */
+.settings-row-title, .settings-row-description { overflow-wrap: anywhere; }
 .settings-row.regular .settings-row-title { font-weight: 400; }
 .settings-row-description { color: var(--muted); font-size: 12px; line-height: 16px; }
 .settings-row-control { flex: none; display: flex; align-items: center; gap: 8px; }
+.settings-row-control .choice { max-width: 280px; }
 .settings-row.provider { min-height: 64px; }
 .settings-row.provider .settings-row-description { padding-left: 32px; }
 .chrome-status { display: inline-flex; align-items: center; gap: 7px; margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
@@ -390,6 +393,29 @@ div:has(> .dialog-backdrop) ~ div > .dialog-backdrop { background: transparent; 
 .settings-card.key-card { display: flex; align-items: center; gap: 10px; padding: 12px; }
 .text-box.grow { flex: 1; min-width: 0; }
 .settings-row.key-row .settings-row-control { flex: 1.6; min-width: 0; }
+/* Custom provider page */
+.settings-row.wide .settings-row-text { flex: 0 0 220px; }
+.settings-row.wide .settings-row-control { flex: 1; min-width: 0; }
+.settings-row.custom-line { gap: 10px; }
+.settings-row.custom-check { gap: 10px; color: var(--success); font-size: 13px; }
+.custom-check-text { flex: 1; min-width: 0; color: var(--strong); overflow-wrap: anywhere; }
+.settings-row.custom-check.failed { color: var(--critical); }
+.custom-check-hint { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+.custom-model .settings-row-description, .custom-key .settings-row-title { font-family: var(--code-font); font-size: 12px; }
+/* The fields go under the name when the row is too narrow for both */
+.settings-row.custom-model.editable { flex-wrap: wrap; gap: 10px; }
+.custom-model.editable .settings-row-text { flex: 1 1 200px; }
+.custom-model.editable .settings-row-control { flex: 1 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; row-gap: 8px; }
+.settings-row.custom-model .settings-row-control, .settings-row.custom-key .settings-row-control { gap: 10px; }
+.custom-model .icon-button, .custom-key .icon-button, .custom-line .icon-button { height: 26px; color: var(--muted); }
+.custom-model-names { flex: 1 1 320px; min-width: 0; display: flex; gap: 8px; }
+.custom-limit { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.text-box.custom-tokens { width: 56px; }
+.custom-tag { border: 0; font-family: inherit; cursor: pointer; }
+.custom-tag.off { opacity: .4; }
+.settings-row.custom-more { justify-content: space-between; color: var(--muted); font-size: 13px; }
+.custom-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: -8px; }
+.settings-button.custom-save { height: 32px; padding: 0 16px; }
 .settings-card.usage-card { padding: 1px 16px; }
 .usage-card .quota { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 10px 0; font-size: 13px; line-height: 17px; }
 .settings-card .meter { background: color-mix(in srgb, var(--strong) 9%, transparent); }

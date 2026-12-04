@@ -20,25 +20,37 @@ export type Model = {
 export type Provider = { id: string; name: string; models: Model[]; custom?: boolean }
 
 export type ProviderProtocol = "openAiChat" | "openAiResponses" | "anthropicMessages" | "gemini"
+export type CustomKind = "auto" | "standard" | "advanced"
+/** A limit of 0 is unknown. `input`: most tokens a request may send, when below the context. */
 export type CustomModel = {
   id: string
-  family: string
-  developer: string
-  version: string
-  manualFamily?: boolean
-  manualDeveloper?: boolean
+  name: string
+  context: number
+  input: number
+  output: number
+  images: boolean
+  efforts: string[]
+  protocol?: ProviderProtocol
 }
+/** `id` is empty for a new provider: the server makes one from the name. */
 export type CustomProviderConfig = {
   id: string
   name: string
+  kind: CustomKind
   protocol: ProviderProtocol
   baseUrl: string
   smartRouting: boolean
   models: CustomModel[]
   headers: Record<string, string>
 }
-export type CustomProvider = CustomProviderConfig & { keys: string[] }
-export type CustomKeyInput = { type: "keep" | "value" | "env"; value: string }
+/** A saved key, never sent back whole; `hint` is its start and end. */
+export type CustomKey = { id: string; hint: string; status: AccountStatus }
+export type CustomProvider = CustomProviderConfig & { keys: CustomKey[] }
+export type CustomKeyInput = { type: "keep" | "value"; value: string }
+/** Without `protocol` the server finds it; `provider` lends its saved key when `key` is empty. */
+export type ProbeCustomProvider = { provider?: string; baseUrl: string; key?: string; protocol?: ProviderProtocol; headers: Record<string, string> }
+/** `baseUrl`: the address to save, which may differ from the typed one. */
+export type CustomProbe = { protocol: ProviderProtocol; baseUrl: string; models: CustomModel[] }
 
 export type AccountStatus =
   | { state: "unchecked" }
@@ -322,6 +334,8 @@ export type Requests = {
   customProvider: { params: { id: string }; result: CustomProvider }
   saveCustomProvider: { params: CustomProviderConfig & { keys: CustomKeyInput[]; edit: boolean }; result: Done }
   removeCustomProvider: { params: { id: string }; result: Done }
+  probeCustomProvider: { params: ProbeCustomProvider; result: CustomProbe }
+  checkCustomKeys: { params: { id: string }; result: Done }
   antigravityAccounts: { params: undefined; result: Account[] }
   antigravityLogin: { params: undefined; result: { url: string } }
   antigravityRemove: { params: { email: string }; result: Done }

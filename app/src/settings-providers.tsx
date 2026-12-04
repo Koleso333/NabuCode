@@ -11,6 +11,7 @@ import { isHidden, providerIcon, serverModels, setModelsHidden } from "./catalog
 import { UsageLine } from "./usage";
 import { request } from "./server";
 import { showFailure } from "./errors";
+import { CustomProviderPage, newCustomProvider } from "./settings-custom";
 import type { Model } from "./data";
 
 const isConnected = (entry: ProviderEntry) => entry.accounts > 0;
@@ -67,7 +68,7 @@ export function ProvidersPage() {
             <span class="tag">{text().auth[entry.auth]}</span>
             {extraTagsOf(entry)}
           </>)}>
-          <Show when={entry.auth !== "custom"}><Button label={text().settings} variant="ghost" onClick={() => setOpened(entry.id)} /></Show>
+          <Button label={text().settings} variant="ghost" onClick={() => setOpened(entry.id)} />
         </Row>}</For>
       </Section>
     </Show>
@@ -75,10 +76,9 @@ export function ProvidersPage() {
       <For each={available()}>{entry => <Row class="provider" description={text().notes[entry.id]} title={providerName(entry, extraTagsOf(entry))}>
         <Button label={text().connect} icon="plus-small" onClick={() => setOpened(entry.id)} />
       </Row>}</For>
-      {/* The custom provider form is still to be designed */}
       <Row class="provider" description={text().custom.note}
         title={providerName({ id: "custom", name: text().custom.title, auth: "custom", accounts: 0, enabled: true, failed: false })}>
-        <Button label={text().connect} icon="plus-small" />
+        <Button label={text().connect} icon="plus-small" onClick={() => setOpened(newCustomProvider)} />
       </Row>
     </Section>
     <Show when={menu()}>{opened => <ContextMenu x={opened().x} y={opened().y} label={text().menu} onClose={() => setMenu(null)}>
@@ -86,7 +86,9 @@ export function ProvidersPage() {
     </ContextMenu>}</Show>
     <Show when={removing()}>{entry => <ConfirmDialog title={text().removeTitle(entry().name)} description={text().removeDescription}
       action={text().removeConfirm} onConfirm={() => removeProvider(entry())} onClose={() => setRemoving(null)} />}</Show>
-  </Page>}>{id => <ProviderPage id={id} onBack={() => setOpened(null)} />}</Show>
+  </Page>}>{id => <Show when={id === newCustomProvider || entryOf(id)?.auth === "custom"} fallback={<ProviderPage id={id} onBack={() => setOpened(null)} />}>
+    <CustomProviderPage id={id} onBack={() => setOpened(null)} />
+  </Show>}</Show>
   </Show>;
 }
 
@@ -111,13 +113,20 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
   const [key, setKey] = createSignal("");
   const [cookieInput, setCookieInput] = createSignal<string | null>(null);
   const [importingCookies, setImportingCookies] = createSignal(false);
-  async function importCookies() {
-    const cookie = cookieInput()?.trim();
-    if (!cookie || importingCookies()) return;
+  let cookieFile!: HTMLInputElement;
+  async function sendCookies(cookie: string) {
+    if (!cookie.trim() || importingCookies()) return false;
     setImportingCookies(true);
-    try { await request("providerImportCookies", { provider: props.id, cookie }); setCookieInput(null); }
-    catch (cause) { showFailure(cause); }
+    try { await request("providerImportCookies", { provider: props.id, cookie }); return true; }
+    catch (cause) { showFailure(cause); return false; }
     finally { setImportingCookies(false); }
+  }
+  async function importCookies() {
+    if (await sendCookies(cookieInput() ?? "")) setCookieInput(null);
+  }
+  async function importCookieFile(file?: File) {
+    cookieFile.value = "";
+    if (file) await sendCookies(await file.text());
   }
   watchProvider(props.id);
   onCleanup(onLoginFailed((provider, message) => {
@@ -168,6 +177,10 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
       </Row>}>
         <Row title={text().cookies.title} description={text().cookies.description}>
           <Button label={text().login} icon="plus-small" onClick={() => setCookieInput("")} />
+        </Row>
+        <Row title={text().cookieFile.title} description={text().cookieFile.description}>
+          <input ref={cookieFile} type="file" accept=".txt" hidden onChange={event => void importCookieFile(event.currentTarget.files?.[0])} />
+          <Button label={importingCookies() ? text().checking : text().chooseFile} disabled={importingCookies()} onClick={() => cookieFile.click()} />
         </Row>
       </Show>
       <Show when={cookieInput() !== null}>

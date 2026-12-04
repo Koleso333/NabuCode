@@ -314,10 +314,7 @@ impl Accounts {
         let memberships = account["memberships"]
             .as_array()
             .ok_or("Claude account has no organizations")?;
-        let member = memberships
-            .iter()
-            .find(|m| m["organization"]["uuid"] == saved.organization)
-            .or_else(|| memberships.first())
+        let member = chat_member(memberships, &saved.organization)
             .ok_or("Claude account has no organizations")?;
         let organization = member["organization"]["uuid"]
             .as_str()
@@ -498,7 +495,9 @@ impl Accounts {
                     if !incoming.is_empty() {
                         let mut current = entry.store.current.lock().unwrap();
                         merge_quota(&mut current.quota, incoming);
-                        current.limited_until = None;
+                        if !active_quota(&current).iter().any(|q| q.remaining <= 0.0) {
+                            current.limited_until = None;
+                        }
                         let updated = current.clone();
                         entry.watch.seen = Some(Instant::now());
                         let _ = self.file.try_update(&key, |saved| {
@@ -575,9 +574,6 @@ impl Accounts {
                 include: Some(true),
                 ..Default::default()
             });
-        request.system.push(ir::Block::text(
-            "Tool-use communication rule: invoke available tools directly. Do not announce or narrate internal tool discovery, tool_search, or preparing/loading tools before ordinary file reads, searches, edits, or commands. Avoid empty preambles such as 'First I will load the tools', 'Сначала загружу инструменты для чтения файлов', or 'Найду инструменты для правки файлов'. Internal Claude tool discovery should be silent. This rule does not restrict NabuCode's real dynamic tool loading: you may call the tools tool to load deferred groups and accurately describe that concrete operation when you actually perform it. Keep useful progress updates about the user's task; describe real work rather than internal tool preparation."
-        ));
         let mut options = GenerateOptions::default();
         options.cache = Some(ncore::CachePolicy::none());
         options.encode.default_max_tokens = Some(16384);
@@ -688,6 +684,22 @@ fn valid_uuid(value: &str) -> bool {
         })
 }
 
+/// An account can also own an API console organization, which has no chat models.
+fn chat_member<'a>(memberships: &'a [Value], preferred: &str) -> Option<&'a Value> {
+    let chat = |m: &&Value| {
+        m["organization"]["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|c| c == "chat"))
+    };
+    memberships
+        .iter()
+        .filter(chat)
+        .find(|m| m["organization"]["uuid"] == preferred)
+        .or_else(|| memberships.iter().find(chat))
+        .or_else(|| memberships.iter().find(|m| m["organization"]["uuid"] == preferred))
+        .or_else(|| memberships.first())
+}
+
 fn catalog(member: &Value, bootstrap: &Value) -> Vec<Model> {
     member["organization"]["claude_ai_bootstrap_models_config"]
         .as_array()
@@ -775,8 +787,21 @@ fn active_quota(saved: &SavedAccount) -> Vec<nabu_protocol::Quota> {
         .collect()
 }
 
+fn reset_time(q: &nabu_protocol::Quota) -> Option<i64> {
+    let reset = q.reset.as_deref()?;
+    chrono::DateTime::parse_from_rfc3339(reset).ok().map(|d| d.timestamp())
+}
+
+/// The usage page lags behind the chat's own limit signal; inside one window usage only grows, so the fuller reading wins.
 fn merge_quota(current: &mut Vec<nabu_protocol::Quota>, incoming: Vec<nabu_protocol::Quota>) {
-    for q in incoming {
+    for mut q in incoming {
+        let same_window = |old: &nabu_protocol::Quota| {
+            old.family == q.family
+                && matches!((reset_time(old), reset_time(&q)), (Some(a), Some(b)) if (a - b).abs() <= 120)
+        };
+        if let Some(old) = current.iter().find(|old| same_window(old)) {
+            q.remaining = q.remaining.min(old.remaining);
+        }
         current.retain(|old| old.family != q.family);
         current.push(q);
     }
