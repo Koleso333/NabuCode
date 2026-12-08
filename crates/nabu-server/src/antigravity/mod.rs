@@ -1,19 +1,21 @@
 mod check;
 mod models;
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::join_all;
 use nabu_protocol::{Account as AccountRow, AccountStatus, Event, Model, Provider, Quota};
 use ncore::Endpoint;
-use ncore_antigravity::{Account, Antigravity, oauth};
+use ncore_antigravity::{Account, Antigravity, Routes, oauth};
 use ncore_tokio::{HyperTransport, TokioClock};
 use serde_json::json;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 use crate::accounts_file::Rested;
+use crate::api_keys::{read_switch, write_switch};
 use crate::callback::Callback;
 
 // Ports allowed as redirect targets for the Antigravity OAuth client.
@@ -24,6 +26,8 @@ struct Entry {
     tier: Option<String>,
     status: AccountStatus,
     models: Vec<Model>,
+    levels: HashMap<String, Vec<String>>,
+    served: HashSet<String>,
     quota: Vec<Quota>,
 }
 
@@ -33,11 +37,13 @@ struct State {
     login: Option<JoinHandle<()>>,
     /// Plugin over the working accounts, kept while they stay the same so tokens and cooldowns survive.
     plugin: Option<(Vec<String>, Arc<Antigravity>)>,
+    prefer_free: bool,
 }
 
 /// Google accounts serving Claude and Gemini through Antigravity.
 pub struct Accounts {
     path: PathBuf,
+    prefer_free_path: PathBuf,
     net: Arc<HyperTransport>,
     events: broadcast::Sender<Event>,
     state: Mutex<State>,
@@ -61,15 +67,20 @@ impl Accounts {
                 tier: None,
                 status: AccountStatus::Unchecked,
                 models: Vec::new(),
+                levels: HashMap::new(),
+                served: HashSet::new(),
                 quota: Vec::new(),
             })
             .collect();
+        let prefer_free_path = path.with_file_name("antigravity-prefer-free.json");
         let state = Mutex::new(State {
             entries,
+            prefer_free: read_switch(&prefer_free_path),
             ..State::default()
         });
         Arc::new(Self {
             path,
+            prefer_free_path,
             net,
             events,
             state,
@@ -121,7 +132,7 @@ impl Accounts {
     }
 
     /// Endpoint that spreads requests over the working accounts; `None` when none works.
-    pub fn endpoint(&self) -> Option<Endpoint> {
+    pub fn endpoint(self: &Arc<Self>) -> Option<Endpoint> {
         let mut state = self.state.lock().unwrap();
         let working: Vec<&Entry> = state
             .entries
@@ -132,17 +143,44 @@ impl Accounts {
             return None;
         }
         let emails: Vec<String> = working.iter().map(|e| e.account.email.clone()).collect();
+        let mut routes = Routes::default();
+        for entry in &working {
+            let email = &entry.account.email;
+            routes.levels.extend(entry.levels.clone());
+            routes.served.insert(email.clone(), entry.served.clone());
+            if state.prefer_free && entry.tier.as_deref() == Some("free") {
+                routes.preferred.insert(email.clone());
+            }
+        }
         let plugin = match &state.plugin {
             Some((cached, plugin)) if *cached == emails => plugin.clone(),
             _ => {
-                let plugin = Arc::new(Antigravity::new(
-                    working.iter().map(|e| e.account.clone()).collect(),
-                ));
+                let plugin = Arc::new(Antigravity::new(working.iter().map(|e| e.account.clone()).collect()));
+                let accounts = Arc::downgrade(self);
+                plugin.set_reporter(Arc::new(move |email, raw| {
+                    if let (Some(accounts), Some(message)) = (accounts.upgrade(), check::account_error(raw)) {
+                        accounts.failed(email, message);
+                    }
+                }));
                 state.plugin = Some((emails, plugin.clone()));
                 plugin
             }
         };
+        plugin.set_routes(routes);
         Some(Antigravity::endpoint().with_plugin(plugin))
+    }
+
+    pub fn prefer_free(&self) -> bool {
+        self.state.lock().unwrap().prefer_free
+    }
+
+    pub fn set_prefer_free(&self, enabled: bool) -> std::io::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        if state.prefer_free != enabled {
+            write_switch(&self.prefer_free_path, enabled)?;
+            state.prefer_free = enabled;
+        }
+        Ok(())
     }
 
     /// Quota over every account that reported one.
@@ -207,6 +245,8 @@ impl Accounts {
                 tier: None,
                 status: AccountStatus::Unchecked,
                 models: Vec::new(),
+                levels: HashMap::new(),
+                served: HashSet::new(),
                 quota: Vec::new(),
             });
         }
@@ -252,8 +292,8 @@ impl Accounts {
         self.changed(true);
     }
 
-    /// Re-checks every account; `probe` also sends one real request through each.
-    pub async fn check_all(self: &Arc<Self>, probe: bool) {
+    /// Re-checks every account without a probe request.
+    pub async fn check_all(self: &Arc<Self>) {
         let emails: Vec<String> = self
             .state
             .lock()
@@ -262,7 +302,34 @@ impl Accounts {
             .iter()
             .map(|e| e.account.email.clone())
             .collect();
-        self.check(&emails, probe).await;
+        self.check(&emails, false).await;
+    }
+
+    /// Re-checks the accounts at their limit, whose quota may be back.
+    pub async fn check_limited(self: &Arc<Self>) {
+        let emails: Vec<String> = {
+            let state = self.state.lock().unwrap();
+            state
+                .entries
+                .iter()
+                .filter(|e| matches!(e.status, AccountStatus::Limit { .. }))
+                .map(|e| e.account.email.clone())
+                .collect()
+        };
+        if !emails.is_empty() {
+            self.check(&emails, false).await;
+        }
+    }
+
+    /// A chat found the account banned or asked to verify it; it leaves the rotation until checked again.
+    fn failed(&self, email: &str, message: String) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if let Some(entry) = state.entries.iter_mut().find(|e| e.account.email == email) {
+                entry.status = AccountStatus::Error { message };
+            }
+        }
+        self.changed(true);
     }
 
     /// Reads only the quota of every account; an account whose read fails keeps its last one.
@@ -299,23 +366,21 @@ impl Accounts {
     }
 
     async fn check(self: &Arc<Self>, emails: &[String], probe: bool) {
-        let accounts: Vec<(Account, AccountStatus)> = {
+        let accounts: Vec<Account> = {
             let mut state = self.state.lock().unwrap();
             state
                 .entries
                 .iter_mut()
                 .filter(|e| emails.contains(&e.account.email) && e.account.enabled)
                 .map(|e| {
-                    (
-                        e.account.clone(),
-                        std::mem::replace(&mut e.status, AccountStatus::Checking),
-                    )
+                    e.status = AccountStatus::Checking;
+                    e.account.clone()
                 })
                 .collect()
         };
         self.changed(false);
 
-        join_all(accounts.into_iter().map(|(account, before)| async move {
+        join_all(accounts.into_iter().map(|account| async move {
             let report = check::check(&self.net, &account, probe).await;
             {
                 let mut state = self.state.lock().unwrap();
@@ -326,12 +391,10 @@ impl Accounts {
                 {
                     entry.tier = report.tier;
                     entry.models = report.models;
+                    entry.levels = report.levels;
+                    entry.served = report.served;
                     entry.quota = report.quota;
-                    // Without a probe a healthy account keeps the status its last probe gave it.
-                    entry.status = match report.status {
-                        AccountStatus::Unchecked => before,
-                        status => status,
-                    };
+                    entry.status = report.status;
                 }
             }
             self.changed(false);

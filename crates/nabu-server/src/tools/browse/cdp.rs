@@ -27,17 +27,47 @@ pub struct Chrome {
     _process: Option<Child>,
 }
 
+/// The browser's DevTools socket once it answers on `port`; with a set port it writes no DevToolsActivePort.
+async fn browser_address(port: u16) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+    // The socket address in the answer takes its host and port from the Host header.
+    let ask = format!("GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    stream.write_all(ask.as_bytes()).await.ok()?;
+    // The browser may keep the connection open: read until the body is whole JSON.
+    let mut reply = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut chunk)).await.ok()?.ok()?;
+        reply.extend_from_slice(&chunk[..read]);
+        let text = String::from_utf8_lossy(&reply);
+        if let Some((_, body)) = text.split_once("\r\n\r\n")
+            && let Ok(version) = serde_json::from_str::<Value>(body)
+        {
+            return version["webSocketDebuggerUrl"].as_str().map(str::to_owned);
+        }
+        if read == 0 {
+            return None;
+        }
+    }
+}
+
+fn free_port() -> Result<u16, String> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("no free port for the browser: {e}"))?;
+    listener.local_addr().map(|a| a.port()).map_err(|e| e.to_string())
+}
+
 impl Chrome {
-    /// Starts the browser with the profile in `profile` and connects to it.
-    pub async fn start(binary: &Path, profile: &Path, events: Events) -> Result<Arc<Self>, String> {
-        let port_file = profile.join("DevToolsActivePort");
-        let _ = std::fs::remove_file(&port_file);
+    /// Starts the browser with the profile in `profile` and connects to it; `visible` shows its window.
+    pub async fn start(binary: &Path, profile: &Path, events: Events, visible: bool) -> Result<Arc<Self>, String> {
+        let port = free_port()?;
         let mut command = Command::new(binary);
         command
             .args(nabu_network::chromium_args())
+            .args((!visible).then_some("--headless=new"))
+            // Port 0 makes Chrome report navigator.webdriver, which sites take for a bot.
+            .arg(format!("--remote-debugging-port={port}"))
             .args([
-                "--headless=new",
-                "--remote-debugging-port=0",
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--mute-audio",
@@ -59,11 +89,8 @@ impl Chrome {
         }
         let address = tokio::time::timeout(START_TIMEOUT, async {
             loop {
-                if let Ok(text) = std::fs::read_to_string(&port_file)
-                    && let Some((port, path)) = text.split_once('\n')
-                    && !path.trim().is_empty()
-                {
-                    return format!("ws://127.0.0.1:{}{}", port.trim(), path.trim());
+                if let Some(address) = browser_address(port).await {
+                    return address;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }

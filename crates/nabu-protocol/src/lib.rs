@@ -58,6 +58,11 @@ pub enum Request {
     },
     ProviderRemoveAll { provider: String },
     ProviderCheckAll { provider: String },
+    /// Whether a model both Free and paid accounts serve goes through a Free one first.
+    ProviderPreferFree { provider: String },
+    SetProviderPreferFree { provider: String, enabled: bool },
+    /// The account's verification QR; starts the verification when it is not running.
+    ProviderVerification { provider: String, email: String },
     /// Models switched off in the models list: still usable, just not offered.
     HiddenModels,
     SetModelsHidden { models: Vec<ModelKey>, hidden: bool },
@@ -74,6 +79,8 @@ pub enum Request {
     AntigravityRefresh,
     AntigravityCheckAll,
     AntigravityQuota,
+    AntigravityPreferFree,
+    SetAntigravityPreferFree { enabled: bool },
     ClaudeAccounts,
     ClaudeQuota,
     ClaudeLogin,
@@ -371,6 +378,8 @@ pub enum Reply {
     CoArenaDirectChecks(bool),
     CoArenaExperimentalContext(bool),
     ChatGptPreferFree(bool),
+    AntigravityPreferFree(bool),
+    PreferFree(bool),
     Credits(Option<Credits>),
     Sessions(Vec<Session>),
     Session(Session),
@@ -391,6 +400,7 @@ pub enum Reply {
     Files(Vec<FileEntry>),
     Changes(Vec<GitChange>),
     Patch(String),
+    VerificationQr(VerificationQr),
     Done(Done),
 }
 
@@ -426,6 +436,12 @@ pub struct GitChange {
     pub deletions: usize,
 }
 
+/// PNG of a verification QR in base64; empty until the page shows one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerificationQr {
+    pub qr: String,
+}
+
 /// Reply for requests whose effect arrives as events.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Done {}
@@ -438,6 +454,8 @@ pub enum Event {
     /// The provider's accounts, usage or switch changed.
     ProviderUpdated { provider: String },
     ProviderLoginFailed { provider: String, message: String },
+    /// A new verification QR of the account (base64 PNG); it changes while the page waits for a scan.
+    ProviderVerification { provider: String, email: String, qr: String },
     AntigravityAccounts { accounts: Vec<Account> },
     AntigravityLoginFailed { message: String },
     AntigravityQuota { quota: Vec<Quota> },
@@ -870,6 +888,8 @@ pub enum AccountStatus {
     Checking,
     Work,
     Limit { message: String },
+    /// The site wants the person to scan a QR before it serves the account.
+    Verification,
     Error { message: String },
 }
 

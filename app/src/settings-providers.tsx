@@ -7,9 +7,10 @@ import { Dialog, ConfirmDialog, ContextMenu, Glyph, IconButton, MenuItem, Popove
 import { Button, Empty, FilterField, Page, Row, Section, TextBox, Toggle, ToggleRow, type Text } from "./settings-parts";
 import { accountsOf, catalog, entryOf, onLoginFailed, providersReady, usageOf, watchProvider } from "./providers";
 import { demoMode } from "./chat/actions";
+import { CopyButton } from "./chat/parts";
 import { isHidden, providerIcon, serverModels, setModelsHidden } from "./catalog";
 import { UsageLine } from "./usage";
-import { request } from "./server";
+import { onServerEvent, request } from "./server";
 import { showFailure } from "./errors";
 import { CustomProviderPage, newCustomProvider } from "./settings-custom";
 import type { Model } from "./data";
@@ -134,7 +135,13 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
     setSigningIn(false);
     showFailure(message);
   }));
-  createEffect(on(() => accounts().length, () => setSigningIn(false), { defer: true }));
+  // Accounts added by this sign-in; the verification QR opens by itself after their first check
+  const [fresh, setFresh] = createSignal<string[]>([]);
+  createEffect(on(() => accounts().map(account => account.email), (now, before) => {
+    if (!signingIn() || !before || now.length === before.length) return;
+    setFresh([...fresh(), ...now.filter(email => !before.includes(email))]);
+    setSigningIn(false);
+  }, { defer: true }));
 
   async function signIn() {
     setSigningIn(true);
@@ -147,7 +154,8 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
       setSigningIn(false);
       setCode("");
     }
-    await openUrl(started.url).catch(showFailure);
+    // An empty link: the server opened the sign-in window itself
+    if (started.url) await openUrl(started.url).catch(showFailure);
   }
 
   function finishSignIn() {
@@ -172,7 +180,7 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
   return <Page title={title()} action={<Show when={entry()}>{current =>
     <Toggle label={tr().settings.providers.enabled(current().name)} on={current().enabled} onChange={on => setEnabled(current(), on)} />}</Show>}>
     <Show when={keys()} fallback={<Section title={text().signIn}>
-      <Show when={props.id === "claudeaccchat"} fallback={<Row title={text().browser.title} description={text().browser.description}>
+      <Show when={props.id === "claudeaccchat"} fallback={<Row title={text().browser.title} description={props.id === "aistudio" ? text().browser.closeAfter : text().browser.description}>
         <Button label={signingIn() ? text().waiting : text().login} icon="plus-small" onClick={() => void signIn()} />
       </Row>}>
         <Row title={text().cookies.title} description={text().cookies.description}>
@@ -232,14 +240,16 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
       </span>
     </h3>}>
       <For each={found()} fallback={<div class="settings-row empty-row">{!accounts().length ? (keys() ? text().noKeys : text().noAccounts) : text().notFound}</div>}>
-        {account => <AccountRow account={account} number={accounts().indexOf(account) + 1} provider={entry()?.name ?? props.id}
+        {account => <AccountRow account={account} number={accounts().indexOf(account) + 1} provider={entry()?.name ?? props.id} providerId={props.id}
+          fresh={fresh().includes(account.email)} onChecked={() => setFresh(fresh().filter(email => email !== account.email))}
           onToggle={enabled => void request("providerSetAccountEnabled", { provider: props.id, email: account.email, id: account.id, enabled }).catch(showFailure)}
           onRemove={() => void request("providerRemove", { provider: props.id, email: account.email, id: account.id }).catch(showFailure)} />}
       </For>
     </Section>
-    <Show when={props.id === "chatgpt-account"}>
+    <Show when={["chatgpt-account", "antigravity", "aistudio"].includes(props.id)}>
       <Section title={text().options}>
-        <OptionRow text={text().preferFree} load={() => request("chatGptPreferFree")} save={enabled => request("setChatGptPreferFree", { enabled })} />
+        <OptionRow text={text().preferFree} load={() => request("providerPreferFree", { provider: props.id })}
+          save={enabled => request("setProviderPreferFree", { provider: props.id, enabled })} />
       </Section>
     </Show>
     <Show when={props.id === "coarena"}>
@@ -252,11 +262,21 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
 }
 
 /** Email, plan and status of one account or key; a status with a message opens it on click. */
-function AccountRow(props: { account: Account; number: number; provider: string; onToggle: (enabled: boolean) => void; onRemove: () => void }) {
+function AccountRow(props: {
+  account: Account; number: number; provider: string; providerId: string; fresh: boolean
+  onChecked: () => void; onToggle: (enabled: boolean) => void; onRemove: () => void
+}) {
   const text = () => tr().settings.providers.page;
   const [message, setMessage] = createSignal<HTMLElement | null>(null);
   const [removing, setRemoving] = createSignal(false);
+  const [showQr, setShowQr] = createSignal(false);
   const status = () => props.account.status;
+  const verifying = () => status().state === "verification";
+  createEffect(() => {
+    if (!props.fresh || ["unchecked", "checking"].includes(status().state)) return;
+    if (verifying()) setShowQr(true);
+    props.onChecked();
+  });
   const tier = () => props.account.tier && props.account.tier.charAt(0).toUpperCase() + props.account.tier.slice(1);
   const credits = (value: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 5 }).format(value);
   return <Row class={`account-row ${props.account.enabled ? "" : "disabled"}`} title={<span class="account-name">
@@ -266,17 +286,52 @@ function AccountRow(props: { account: Account; number: number; provider: string;
     <Show when={tier()}><span class="tag">{tier()}</span></Show>
     <Toggle label={tr().settings.providers.enabled(props.account.email)} on={props.account.enabled} onChange={props.onToggle} />
   </span>}>
-    <Show when={"message" in status()} fallback={<span class={`account-status ${status().state}`}>{text().status[status().state]}</span>}>
+    <Show when={"message" in status() || verifying()} fallback={<span class={`account-status ${status().state}`}>{text().status[status().state]}</span>}>
       <button type="button" class={`account-status with-message ${status().state}`}
-        onClick={event => setMessage(message() ? null : event.currentTarget)}>{text().status[status().state]}</button>
+        onClick={event => verifying() ? setShowQr(true) : setMessage(message() ? null : event.currentTarget)}>{text().status[status().state]}</button>
     </Show>
     <IconButton name="trash" label={text().removeAccount} size={15} width={26} onClick={() => setRemoving(true)} />
     <Show when={message()}>{anchor => <Popover anchor={anchor()} title={props.account.email} onClose={() => setMessage(null)}>
-      {"message" in status() ? (status() as { message: string }).message : ""}
+      <StatusMessage text={"message" in status() ? (status() as { message: string }).message : ""} />
     </Popover>}</Show>
+    <Show when={showQr() && verifying()}>
+      <VerificationDialog provider={props.providerId} email={props.account.email} onClose={() => setShowQr(false)} />
+    </Show>
     <Show when={removing()}><ConfirmDialog title={text().removeAccountTitle} description={text().removeAccountDescription(props.account.email, props.provider)}
       action={text().removeAccount} onConfirm={props.onRemove} onClose={() => setRemoving(false)} /></Show>
   </Row>;
+}
+
+/** The QR the site asks to scan with a phone; the server sends a new one whenever the page refreshes it. */
+function VerificationDialog(props: { provider: string; email: string; onClose: () => void }) {
+  const text = () => tr().settings.providers.page.verification;
+  const [qr, setQr] = createSignal("");
+  onCleanup(onServerEvent(event => {
+    if (event.type === "providerVerification" && event.provider === props.provider && event.email === props.email) setQr(event.qr);
+  }));
+  void request("providerVerification", { provider: props.provider, email: props.email })
+    .then(reply => { if (!qr()) setQr(reply.qr); }, showFailure);
+  return <Dialog title={text().title} onClose={props.onClose} onCloseButton={props.onClose}>
+    <div class="verification-qr">
+      <Show when={qr()} fallback={<span>{text().loading}</span>}><img src={`data:image/png;base64,${qr()}`} alt={text().title} draggable={false} /></Show>
+    </div>
+  </Dialog>;
+}
+
+/** A last line that is only a link (the server puts a verification link there) gets its own row with a copy button. */
+function StatusMessage(props: { text: string }) {
+  const parts = createMemo(() => {
+    const cut = props.text.lastIndexOf("\n");
+    const link = props.text.slice(cut + 1).trim();
+    return cut >= 0 && /^https:\/\/\S+$/.test(link) ? { text: props.text.slice(0, cut), link } : { text: props.text };
+  });
+  return <>
+    {parts().text}
+    <Show when={parts().link}>{link => <div class="status-link">
+      <a href={link()} class="truncate" title={link()} onClick={event => { event.preventDefault(); void openUrl(link()).catch(showFailure); }}>{link()}</a>
+      <CopyButton text={link} label={tr().settings.providers.page.copyLink} />
+    </div>}</Show>
+  </>;
 }
 
 /** Removing everything takes a second click within a few seconds. */

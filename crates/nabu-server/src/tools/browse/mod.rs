@@ -16,7 +16,7 @@ use super::web::clip;
 use super::{bool_arg, def, num_arg, opt_str, str_arg};
 
 mod act;
-mod cdp;
+pub(crate) mod cdp;
 mod extension;
 mod page;
 mod panel;
@@ -351,7 +351,7 @@ async fn browser() -> Result<Arc<Browser>, String> {
     let profile = super::browser::home().ok_or("no data folder")?.join("profile");
     std::fs::create_dir_all(&profile).map_err(|e| format!("creating {} failed: {e}", profile.display()))?;
     let (events, incoming) = tokio::sync::mpsc::unbounded_channel();
-    let chrome = Chrome::start(&binary, &profile, events).await?;
+    let chrome = Chrome::start(&binary, &profile, events, false).await?;
     let browser = Browser::start(chrome, false, incoming).await?;
     *slot = Some(browser.clone());
     Ok(browser)

@@ -1,7 +1,7 @@
 {
   "name": "everyend-tauri",
   "private": true,
-  "version": "0.1.4-nightly.261205",
+  "version": "0.1.4-nightly.261208",
   "type": "module",
   "scripts": {
     "dev": "vite",

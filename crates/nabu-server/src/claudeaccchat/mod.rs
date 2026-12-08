@@ -199,12 +199,14 @@ impl Accounts {
         let mut entries = self.entries.lock().unwrap();
         if let Some(entry) = entries.iter_mut().find(|e| e.key == key) {
             let mut saved = entry.store.current.lock().unwrap();
-            if let Some(limits) = entry.plugin.message_limits() {
-                let quota = quota_from_limits(&limits);
+            let limits = entry.plugin.message_limits();
+            if let Some(limits) = &limits {
+                let quota = quota_from_limits(limits);
                 if !quota.is_empty() {
                     merge_quota(&mut saved.quota, quota);
                 }
             }
+            let exceeded = limits.as_ref().and_then(exceeded_reset);
             let reset = active_quota(&saved)
                 .iter()
                 .filter(|q| q.remaining <= 0.0)
@@ -214,6 +216,7 @@ impl Accounts {
                         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                         .map(|d| d.timestamp())
                 })
+                .chain(exceeded)
                 .max();
             saved.limited_until =
                 Some(reset.unwrap_or_else(|| chrono::Utc::now().timestamp() + 300));
@@ -246,6 +249,8 @@ impl Accounts {
 
     pub fn handle_error(&self, key: &str, error: &ProviderError) -> bool {
         match error.kind {
+            // Busy for a moment, quota is fine: the account stays usable
+            ErrorKind::RateLimited if ncore_claudeaccchat::is_concurrent_limit(&error.raw) => false,
             ErrorKind::RateLimited => {
                 self.limited(key, &error.message);
                 true
@@ -483,7 +488,8 @@ impl Accounts {
             entry.checking = false;
             match result {
                 Ok(value) => {
-                    let mut incoming = usage.as_ref().map(quota_from_usage).unwrap_or_default();
+                    let from_usage = usage.as_ref().map(quota_from_usage);
+                    let mut incoming = from_usage.clone().unwrap_or_default();
                     let probed = limits.as_ref().map(quota_from_limits).unwrap_or_default();
                     if !probed.is_empty() {
                         let changed = quota_changed(&entry.store.current.lock().unwrap(), &probed);
@@ -492,9 +498,12 @@ impl Accounts {
                     } else if tried {
                         entry.watch.probed = Some(Instant::now());
                     }
-                    if !incoming.is_empty() {
+                    if !incoming.is_empty() || from_usage.is_some() {
                         let mut current = entry.store.current.lock().unwrap();
                         merge_quota(&mut current.quota, incoming);
+                        if let Some(from_usage) = &from_usage {
+                            drop_missing_scoped(&mut current.quota, from_usage);
+                        }
                         if !active_quota(&current).iter().any(|q| q.remaining <= 0.0) {
                             current.limited_until = None;
                         }
@@ -739,11 +748,13 @@ fn catalog(member: &Value, bootstrap: &Value) -> Vec<Model> {
         .collect()
 }
 
+/// Chat limit windows other than 5h and 7d carry codenames (like 7d_oi); their named form comes from the usage page.
 fn quota_from_limits(value: &Value) -> Vec<nabu_protocol::Quota> {
     value["windows"]
         .as_object()
         .into_iter()
         .flatten()
+        .filter(|(family, _)| matches!(family.as_str(), "5h" | "7d"))
         .filter_map(|(family, window)| {
             let used = window["utilization"].as_f64()?;
             if !used.is_finite() {
@@ -760,6 +771,15 @@ fn quota_from_limits(value: &Value) -> Vec<nabu_protocol::Quota> {
             })
         })
         .collect()
+}
+
+fn exceeded_reset(value: &Value) -> Option<i64> {
+    value["windows"]
+        .as_object()?
+        .values()
+        .filter(|w| w["utilization"].as_f64().is_some_and(|used| used >= 1.0))
+        .filter_map(|w| w["resets_at"].as_i64())
+        .max()
 }
 
 /// A window whose reset has passed starts over: full and idle until the next request.
@@ -875,5 +895,37 @@ fn quota_from_usage(value: &Value) -> Vec<nabu_protocol::Quota> {
             reset,
         })
     })
+    .chain(scoped_from_usage(value))
     .collect()
+}
+
+/// Weekly limits of a single model, like the separate Fable week.
+fn scoped_from_usage(value: &Value) -> Vec<nabu_protocol::Quota> {
+    value["limits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|l| l["kind"] == "weekly_scoped")
+        .filter_map(|l| {
+            let name = l["scope"]["model"]["display_name"].as_str()?;
+            let used = l["percent_precise"].as_f64().or_else(|| l["percent"].as_f64())?;
+            if !used.is_finite() {
+                return None;
+            }
+            let reset = l["resets_at"]
+                .as_str()
+                .filter(|s| chrono::DateTime::parse_from_rfc3339(s).is_ok())
+                .map(String::from);
+            Some(nabu_protocol::Quota {
+                family: format!("7d {name}"),
+                remaining: (1.0 - used / 100.0).clamp(0.0, 1.0),
+                reset,
+            })
+        })
+        .collect()
+}
+
+/// The usage page lists every model limit, so a model window it no longer shows is gone.
+fn drop_missing_scoped(quota: &mut Vec<nabu_protocol::Quota>, usage: &[nabu_protocol::Quota]) {
+    quota.retain(|q| matches!(q.family.as_str(), "5h" | "7d") || usage.iter().any(|u| u.family == q.family));
 }

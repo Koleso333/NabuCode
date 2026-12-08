@@ -252,15 +252,27 @@ impl Step {
         self.done = true;
     }
 
+    /// claude.ai can end a message without closing a text or thinking block; an unclosed tool call cannot be run.
+    fn close_open_blocks(&mut self) -> Result<(), TransportError> {
+        let mut open: Vec<usize> = self.indexes.drain().map(|(_, index)| index).collect();
+        open.sort_unstable();
+        if open.iter().any(|index| self.partial.contains_key(index)) {
+            return Err(err("Claude Chat ended the message inside an unfinished tool call"));
+        }
+        for index in open {
+            self.output
+                .push_back(frame(json!({"type":"content_block_stop","index":index})));
+        }
+        Ok(())
+    }
+
     fn process(&mut self, mut event: Value) -> Result<(), TransportError> {
         let upstream = event["index"].as_u64().unwrap_or(0);
         match event["type"].as_str().unwrap_or("") {
             "message_limit" => {
+                // Only a report: exceeded_limit here can come with a complete answer (overage or another window)
                 let limit = &event["message_limit"];
                 *self.lease.state.as_ref().unwrap().limits.lock().unwrap() = Some(limit.clone());
-                if limit["type"].as_str() == Some("exceeded_limit") {
-                    self.limit_reached = true;
-                }
             }
             "error" => {
                 self.output
@@ -373,14 +385,13 @@ impl Step {
                 }
             }
             "message_stop" => {
-                if !self.indexes.is_empty() {
-                    return Err(err("Claude Chat ended with incomplete content blocks"));
-                }
+                self.close_open_blocks()?;
                 self.lease.state.as_mut().unwrap().body = None;
                 if self.limit_reached {
+                    let limit = self.lease.state.as_ref().unwrap().limits.lock().unwrap().clone();
                     self.output.push_back(frame(crate::protocol::generation_error(
                         Some(429),
-                        &json!({"error":{"type":"rate_limit_error"}}),
+                        &json!({"error":{"type":"rate_limit_error"},"message_limit":limit}),
                     )));
                     self.done = true;
                     self.failed = true;
@@ -491,4 +502,29 @@ pub(crate) fn collect(events: &[Value]) -> Result<Value, TransportError> {
     }
     message["content"] = json!(content);
     Ok(message)
+}
+
+/// Reads up to the first event after `message_start` and returns the response with those bytes put back.
+pub(crate) async fn first_event(mut response: HttpResponse) -> (HttpResponse, Option<Value>) {
+    let mut parser = SseParser::new();
+    let mut seen = Vec::new();
+    let mut first = None;
+    'read: while let Some(chunk) = response.body.next().await {
+        let Ok(bytes) = &chunk else {
+            seen.push(chunk);
+            break;
+        };
+        let events = parser.feed(bytes);
+        seen.push(chunk);
+        for event in events {
+            if let Ok(value) = serde_json::from_str::<Value>(&event.data)
+                && value["type"] != "message_start"
+            {
+                first = Some(value);
+                break 'read;
+            }
+        }
+    }
+    response.body = Box::pin(stream::iter(seen).chain(response.body));
+    (response, first)
 }

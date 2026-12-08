@@ -1,6 +1,6 @@
 // Providers with an icon in public/icons/providers, taken from the old GUI's sprite
 export const providerIcons = new Set([
-  "302ai", "abacus", "agentrouter", "aihubmix", "alibaba", "alibaba-cn", "amazon-bedrock", "anthropic", "antigravity", "azure",
+  "302ai", "abacus", "agentrouter", "aihubmix", "aistudio", "alibaba", "alibaba-cn", "amazon-bedrock", "anthropic", "antigravity", "azure",
   "azure-cognitive-services", "bailing", "baseten", "berget", "cerebras", "chatgpt-account", "chutes", "claude-account", "clauden",
   "cloudferro-sherlock", "cloudflare-ai-gateway", "cloudflare-workers-ai", "coarena", "cohere", "cortecs", "deepai-account", "deepinfra",
   "deepseek", "digitalocean", "evroc", "fastrouter", "fireworks-ai", "firmware", "friendli", "gemini", "github-copilot", "github-models",

@@ -1,7 +1,8 @@
 pub const ENDPOINT_DAILY: &str = "https://daily-cloudcode-pa.googleapis.com";
 pub const ENDPOINT_PROD: &str = "https://cloudcode-pa.googleapis.com";
 
-pub const CLIENT_VERSION: &str = "1.107.0";
+// Newer models (Gemini 4 Neon, Carbon, Hydrogen tiers) are listed and served only to the CLI identity.
+pub const CLIENT_VERSION: &str = "1.5.25";
 pub const DEFAULT_PROJECT_ID: &str = "rising-fact-p41fc";
 pub const MIN_SIGNATURE_LEN: usize = 50;
 pub const GEMINI_MAX_OUTPUT_TOKENS: u64 = 16384;
@@ -35,58 +36,30 @@ pub fn masked_system_text() -> String {
     )
 }
 
-/// Platform enum as the Cloud Code API expects it.
-pub fn platform_enum() -> u32 {
-    let arm = cfg!(any(target_arch = "aarch64", target_arch = "arm"));
-    match std::env::consts::OS {
-        "macos" => {
-            if arm {
-                2
-            } else {
-                1
-            }
-        }
-        "linux" => {
-            if arm {
-                4
-            } else {
-                3
-            }
-        }
-        "windows" => 5,
-        _ => 0,
-    }
-}
-
+/// `loadCodeAssist` and `onboardUser` metadata as the CLI sends it; the numeric enums belong to the IDE.
 pub fn client_metadata() -> serde_json::Value {
-    serde_json::json!({"ideType": 9, "platform": platform_enum(), "pluginType": 2})
+    serde_json::json!({"ideType": "ANTIGRAVITY"})
 }
 
+/// User agent of the Go `agy` CLI, with Go's OS and arch names.
 pub fn user_agent() -> String {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
-        "linux" => "linux",
-        _ => "win32",
+        os => os,
     };
-    let arch = if cfg!(target_arch = "x86_64") {
-        "x64"
-    } else {
-        "arm64"
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        arch => arch,
     };
-    format!("antigravity/{CLIENT_VERSION} {os}/{arch}")
+    format!("antigravity/cli/{CLIENT_VERSION} (aidev_client; os_type={os}; arch={arch}; auth_method=consumer)")
 }
 
-/// Headers Cloud Code checks besides auth.
+/// Headers Cloud Code checks besides auth; the CLI sends no `x-client-*` ones.
 pub fn client_headers() -> Vec<(String, String)> {
     vec![
         ("user-agent".into(), user_agent()),
         ("content-type".into(), "application/json".into()),
-        ("x-client-name".into(), "antigravity".into()),
-        ("x-client-version".into(), CLIENT_VERSION.into()),
-        (
-            "x-goog-api-client".into(),
-            "gl-node/18.18.2 fire/0.8.6 grpc/1.10.x".into(),
-        ),
     ]
 }
 

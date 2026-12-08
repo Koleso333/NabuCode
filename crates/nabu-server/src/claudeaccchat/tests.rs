@@ -1408,3 +1408,22 @@ fn netscape_cookie_file_is_imported() {
     assert_eq!(header, "sessionKey=session-key-x; lastActiveOrg=org");
     assert!(cookies::import(".claude.ai\tTRUE\t/\tsessionKey\tx").is_err());
 }
+
+#[test]
+fn model_week_comes_named_from_usage_and_codename_windows_are_dropped() {
+    let reset = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    let usage = json!({"seven_day":{"utilization":47.0,"resets_at":reset},"limits":[
+        {"kind":"weekly_all","percent":47,"resets_at":reset,"scope":null},
+        {"kind":"weekly_scoped","percent":68,"percent_precise":67.2,"resets_at":reset,"scope":{"model":{"id":null,"display_name":"Fable"},"surface":null}}]});
+    let from_usage = quota_from_usage(&usage);
+    let fable = from_usage.iter().find(|q| q.family == "7d Fable").unwrap();
+    assert!((fable.remaining - 0.328).abs() < 1e-8);
+    assert_eq!(from_usage.len(), 2);
+    let sse = json!({"windows":{"5h":{"utilization":1.0,"resets_at":100},"7d_oi":{"utilization":1.0,"resets_at":200}}});
+    let mut quota = quota_from_limits(&sse);
+    assert_eq!(quota.iter().map(|q| q.family.as_str()).collect::<Vec<_>>(), ["5h"]);
+    assert_eq!(exceeded_reset(&sse), Some(200));
+    quota.push(nabu_protocol::Quota { family: "7d_oi".into(), remaining: 0.5, reset: None });
+    drop_missing_scoped(&mut quota, &from_usage);
+    assert_eq!(quota.iter().map(|q| q.family.as_str()).collect::<Vec<_>>(), ["5h"]);
+}

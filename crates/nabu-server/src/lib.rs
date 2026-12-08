@@ -1,4 +1,5 @@
 mod accounts_file;
+mod aistudio;
 mod antigravity;
 mod api_keys;
 mod callback;
@@ -43,6 +44,7 @@ pub struct Server {
     chatgpt: Arc<chatgpt::ChatGptAccounts>,
     zcode: Arc<zcode::ZCodeAccounts>,
     grok: Arc<grok::GrokAccounts>,
+    aistudio: Arc<aistudio::Accounts>,
     workbuddy: Arc<workbuddy::WorkBuddyAccounts>,
     deepai: Arc<deepai::DeepAIAccounts>,
     sessions: Arc<sessions::Sessions>,
@@ -81,6 +83,7 @@ impl Server {
         let chatgpt = chatgpt::ChatGptAccounts::load(data_dir, net.clone(), events.clone());
         let zcode = zcode::ZCodeAccounts::load(data_dir, net.clone(), events.clone());
         let grok = grok::GrokAccounts::load(data_dir, net.clone(), events.clone());
+        let aistudio = aistudio::Accounts::load(data_dir, net.clone(), events.clone());
         let workbuddy = workbuddy::WorkBuddyAccounts::load(data_dir, net.clone(), events.clone());
         let deepai = deepai::DeepAIAccounts::load(data_dir, net.clone(), events.clone());
         let agentrouter = api_keys::ApiKeyAccounts::load(
@@ -125,6 +128,7 @@ impl Server {
             workbuddy.clone(),
             deepai.clone(),
             grok.clone(),
+            aistudio.clone(),
             agentrouter.clone(),
             coarena.clone(),
             clauden.clone(),
@@ -150,6 +154,7 @@ impl Server {
             workbuddy,
             deepai,
             grok,
+            aistudio,
             sessions,
             projects,
             file_watchers,
@@ -264,17 +269,34 @@ impl Server {
             }
             Request::ProviderRemoveAll { provider } => self.remove(&provider, None, None),
             Request::ProviderCheckAll { provider } => self.check_all(&provider),
+            Request::ProviderPreferFree { provider } => Ok(Reply::PreferFree(self.prefer_free(&provider)?)),
+            Request::SetProviderPreferFree { provider, enabled } => {
+                self.set_prefer_free(&provider, enabled)?;
+                done
+            }
+            Request::ProviderVerification { provider, email } => {
+                if provider != aistudio::ID {
+                    return Err(failed("This provider has no verification".into()));
+                }
+                let qr = self.aistudio.verification_qr(&email).map_err(failed)?;
+                Ok(Reply::VerificationQr(nabu_protocol::VerificationQr { qr }))
+            }
             Request::HiddenModels => Ok(self.hidden_models()),
             Request::SetModelsHidden { models, hidden } => self.set_models_hidden(models, hidden),
             // The old per-provider requests, kept for the old GUI
             Request::AntigravityAccounts => self.accounts("antigravity"),
             Request::AntigravityQuota => Ok(Reply::Quota(self.antigravity.quota())),
+            Request::AntigravityPreferFree => Ok(Reply::AntigravityPreferFree(self.antigravity.prefer_free())),
+            Request::SetAntigravityPreferFree { enabled } => {
+                self.antigravity.set_prefer_free(enabled).map_err(|error| failed(error.to_string()))?;
+                done
+            }
             Request::AntigravityLogin => self.login("antigravity", None, None).await,
             Request::AntigravityRemove { email } => self.remove("antigravity", Some(&email), None),
             Request::AntigravityRemoveAll => self.remove("antigravity", None, None),
             Request::AntigravityRefresh => {
                 let accounts = self.antigravity.clone();
-                tokio::spawn(async move { accounts.check_all(false).await });
+                tokio::spawn(async move { accounts.check_all().await });
                 done
             }
             Request::AntigravityCheckAll => self.check_all("antigravity"),
@@ -610,7 +632,7 @@ mod tests {
         server.start().await;
 
         assert!(
-            matches!(futures_util::poll!(request), Poll::Ready(Ok(Reply::Providers(items))) if items.is_empty())
+            matches!(futures_util::poll!(request), Poll::Ready(Ok(Reply::Providers(items))) if items.iter().all(|item| item.id == sessions::test_model::PROVIDER))
         );
         assert!(matches!(
             futures_util::poll!(std::pin::pin!(server.handle(Request::Providers))),

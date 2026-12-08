@@ -223,8 +223,17 @@ pub fn generation_error(status: Option<u16>, value: &Value) -> Value {
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('<'));
+    // claude.ai puts the limit object into the message as a JSON string
+    let upstream_limit = upstream
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .filter(|v| v["type"].is_string());
+    let limit = upstream_limit.as_ref().or(value.get("message_limit").filter(|v| v.is_object()));
     let message = if kind == "rate_limit_error" {
-        "Claude Chat account reached its usage limit".to_owned()
+        match (limit, upstream) {
+            (Some(limit), _) => limit_text(limit),
+            (None, Some(text)) => text.chars().take(500).collect(),
+            (None, None) => "Claude Chat account reached its usage limit".to_owned(),
+        }
     } else if let Some(text) = upstream {
         text.chars().take(500).collect()
     } else {
@@ -234,7 +243,49 @@ pub fn generation_error(status: Option<u16>, value: &Value) -> Value {
     if value["error"]["details"].is_object() {
         error["details"] = value["error"]["details"].clone();
     }
+    if let Some(claim) = limit.and_then(|l| l["representativeClaim"].as_str()) {
+        error["details"]["limit_claim"] = json!(claim);
+    }
     json!({"type": "error", "error": error})
+}
+
+/// Too many generations at once on the account: a short wait, not exhausted quota.
+pub fn is_concurrent_limit(error: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(error)
+        .is_ok_and(|v| v["error"]["details"]["limit_claim"] == "concurrents")
+}
+
+fn limit_text(limit: &Value) -> String {
+    let windows = limit["windows"].as_object();
+    let exceeded: Vec<_> = windows
+        .into_iter()
+        .flatten()
+        .filter(|(_, w)| w["status"] == "exceeded_limit")
+        .collect();
+    let mut names: Vec<&str> = exceeded.iter().map(|(name, _)| name.as_str()).collect();
+    if names.is_empty()
+        && let Some(claim) = limit["representativeClaim"].as_str()
+    {
+        names.push(claim);
+    }
+    let mut text = "Claude Chat usage limit reached".to_owned();
+    if !names.is_empty() {
+        text += &format!(": {}", names.join(", "));
+    }
+    if limit["perModelLimit"] == true {
+        text += " (limit of this model)";
+    }
+    let reset = limit["resetsAt"]
+        .as_i64()
+        .or_else(|| exceeded.iter().filter_map(|(_, w)| w["resets_at"].as_i64()).min());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    if let Some(left) = reset.map(|at| at - now).filter(|left| *left > 0) {
+        let (hours, minutes) = (left / 3600, left % 3600 / 60);
+        text += &format!("; resets in {hours}h {minutes}m");
+    }
+    text
 }
 
 pub async fn checked_generation(

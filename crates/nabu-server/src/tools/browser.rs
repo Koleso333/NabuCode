@@ -81,6 +81,11 @@ pub(super) fn installed() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// A Chromium-based browser of the user, never the downloaded headless one.
+pub(crate) fn system() -> Option<PathBuf> {
+    system_browsers().into_iter().find(|p| p.is_file())
+}
+
 #[cfg(windows)]
 fn system_browsers() -> Vec<PathBuf> {
     let roots = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].map(std::env::var_os);

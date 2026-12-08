@@ -26,6 +26,8 @@ use crate::prompt;
 use crate::skills;
 use crate::tools::{Jobs, Toolbox};
 
+pub(crate) mod test_model;
+
 /// Runs the agent for `user`: every model step becomes its own assistant message.
 pub async fn reply(
     sessions: &Arc<Sessions>,
@@ -39,6 +41,10 @@ pub async fn reply(
         .showing_in(sessions.clone(), &user.session_id)
         .interrupted_by(interrupt.clone());
     let mut turn = Turn::new(sessions, directory, user);
+    if user.model.provider_id == test_model::PROVIDER {
+        let stop = interrupt.guard(test_model::play(&mut turn, interrupt.next_run())).await;
+        return turn.end(stop);
+    }
     let mut retries = 0;
     let mut portable_history = false;
     let mut failover_error = None;
@@ -1211,6 +1217,7 @@ mod tests {
             crate::workbuddy::WorkBuddyAccounts::load(&root, net.clone(), events.clone()),
             crate::deepai::DeepAIAccounts::load(&root, net.clone(), events.clone()),
             crate::grok::GrokAccounts::load(&root, net.clone(), events.clone()),
+            crate::aistudio::Accounts::load(&root, net.clone(), events.clone()),
             router,
             ApiKeyAccounts::load(KeyProvider::CoArena, &root, net.clone(), events.clone()),
             ApiKeyAccounts::load(KeyProvider::Clauden, &root, net.clone(), events.clone()),
@@ -1641,6 +1648,37 @@ mod tests {
         let mut context = Vec::new();
         append_history(&mut context, &history, &user.model, &no_files());
         assert!(text_of(&context[0].content).contains("No response was generated. Error: still busy"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test5_plays_its_reply_through_the_turn() {
+        let root = std::env::temp_dir().join(format!("nabu-test5-{}", id::ascending("t")));
+        std::fs::create_dir_all(&root).unwrap();
+        let (events, _received) = broadcast::channel(4096);
+        let sessions = sessions_over(&root, Arc::new(CutMock::default()), events).await;
+        let session = sessions.create(root.to_string_lossy().into_owned(), false, None, None).unwrap();
+        let user = UserMessage {
+            id: id::ascending("msg"),
+            session_id: session.id.clone(),
+            time: nabu_protocol::Created { created: id::now() },
+            agent: "build".into(),
+            model: ModelRef { provider_id: test_model::PROVIDER.into(), model_id: "test-5".into(), variant: None, fast: false },
+        };
+        let directory = root.to_string_lossy().into_owned();
+        reply(&sessions, &directory, &user, Arc::default(), Arc::new(Interrupt::default())).await;
+
+        let history = sessions.messages(&session.id).unwrap();
+        let parts: Vec<&Part> = history.iter().flat_map(|m| &m.parts).collect();
+        let tools: Vec<&ToolPart> = parts.iter().filter_map(|p| if let Part::Tool(t) = p { Some(t) } else { None }).collect();
+        assert!(history.iter().all(|m| matches!(&m.info, Message::Assistant(a) if a.error.is_none() && a.time.completed.is_some())));
+        assert!(parts.iter().any(|p| matches!(p, Part::Reasoning(_))));
+        assert!(parts.iter().any(|p| matches!(p, Part::Retry(r) if r.attempt == 2 && r.next.is_none())));
+        assert!(tools.iter().any(|t| matches!(&t.state, ToolState::Error { error, .. } if error == CANCELLED)));
+        assert!(tools.iter().any(|t| t.tool == "edit" && matches!(&t.state, ToolState::Completed { metadata, .. } if metadata["files"].as_array().unwrap().len() == 2)));
+        assert_eq!(tools.iter().filter(|t| matches!(t.state, ToolState::Completed { .. })).count(), tools.len() - 2);
+        let Some(Part::Text(last)) = parts.last() else { panic!("ends with text") };
+        assert!(last.text.contains("строка 90"));
         std::fs::remove_dir_all(root).ok();
     }
 

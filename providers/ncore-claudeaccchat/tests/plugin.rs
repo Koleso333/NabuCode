@@ -1059,3 +1059,133 @@ async fn upstream_error_message_is_preserved_in_provider_error() {
         "unexpected error: {err:?}"
     );
 }
+
+struct Fixed {
+    status: u16,
+    kind: &'static str,
+    body: String,
+}
+impl Transport for Fixed {
+    fn send(&self, _req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+        let body = Bytes::from(self.body.clone());
+        boxed(async move {
+            Ok(HttpResponse {
+                status: self.status,
+                headers: vec![("content-type".into(), self.kind.into())],
+                body: Box::pin(stream::once(async move { Ok(body) })),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn exceeded_limit_report_does_not_drop_complete_answer() {
+    let mut body = frame(start());
+    let report = json!({"type":"message_limit","message_limit":{"type":"exceeded_limit","representativeClaim":"overage","windows":{"5h":{"status":"within_limit","resets_at":1796170800,"utilization":0.38},"overage":{"status":"exceeded_limit","resets_at":1796170800,"utilization":1.0}}}});
+    let end = text_end("OK");
+    let split = end.find("event: message_stop").unwrap();
+    body.push_str(&end[..split]);
+    body.push_str(&frame(report));
+    body.push_str(&end[split..]);
+    let mock = Arc::new(Fixed { status: 200, kind: "text/event-stream", body });
+    let plugin = Arc::new(ClaudeAccChat::new(Arc::new(MemoryStore::new(credentials())), mock.clone()));
+    let endpoint = ClaudeAccChat::endpoint().with_plugin(plugin.clone());
+    let core = Core::builder(mock).build();
+    let mut generation = core
+        .generate(&endpoint, &request(false), &options("report"), &CancelToken::new())
+        .await
+        .unwrap();
+    while let Some(event) = generation.next().await {
+        event.unwrap();
+    }
+    assert_eq!(plugin.message_limits().unwrap()["type"], json!("exceeded_limit"));
+}
+
+#[tokio::test]
+async fn unclosed_text_block_at_message_stop_keeps_answer() {
+    let body = frame(start())
+        + &text_end("OK").replace(&frame(json!({"type":"content_block_stop","index":7})), "");
+    let mock = Arc::new(Fixed { status: 200, kind: "text/event-stream", body });
+    let plugin = Arc::new(ClaudeAccChat::new(Arc::new(MemoryStore::new(credentials())), mock.clone()));
+    let endpoint = ClaudeAccChat::endpoint().with_plugin(plugin);
+    let core = Core::builder(mock).build();
+    let mut generation = core
+        .generate(&endpoint, &request(false), &options("unclosed"), &CancelToken::new())
+        .await
+        .unwrap();
+    while let Some(event) = generation.next().await {
+        event.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn http_429_names_exceeded_window() {
+    let limit = json!({"type":"exceeded_limit","resetsAt":null,"windows":{"5h":{"status":"within_limit","resets_at":1,"utilization":0.4},"7d_oi":{"status":"exceeded_limit","resets_at":1,"utilization":1.0}}});
+    let body = json!({"type":"error","error":{"type":"rate_limit_error","message":limit.to_string()}}).to_string();
+    let mock = Arc::new(Fixed { status: 429, kind: "application/json", body });
+    let plugin = Arc::new(ClaudeAccChat::new(Arc::new(MemoryStore::new(credentials())), mock.clone()));
+    let endpoint = ClaudeAccChat::endpoint().with_plugin(plugin.clone());
+    let core = Core::builder(mock).build();
+    let Err(err) = core
+        .generate(&endpoint, &request(false), &options("window"), &CancelToken::new())
+        .await
+    else {
+        panic!("expected 429 error");
+    };
+    assert!(
+        matches!(&err, ncore::Error::Provider(p)
+            if p.kind == ncore::core::ErrorKind::RateLimited && p.message.contains("7d_oi") && !p.message.contains("5h")),
+        "unexpected error: {err:?}"
+    );
+}
+
+struct BusyOnce {
+    sse: bool,
+    calls: Mutex<u32>,
+}
+impl Transport for BusyOnce {
+    fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+        boxed(async move {
+            let call = {
+                let mut calls = self.calls.lock().unwrap();
+                if req.url.ends_with("/completion2") {
+                    *calls += 1;
+                }
+                *calls
+            };
+            let limit = json!({"type":"exceeded_limit","representativeClaim":"concurrents","windows":{}});
+            let refusal = json!({"type":"error","error":{"type":"rate_limit_error","message":limit.to_string()}});
+            let (status, kind, body) = match (call, self.sse) {
+                (1, false) => (429, "application/json", refusal.to_string()),
+                (1, true) => (200, "text/event-stream", frame(start()) + &frame(refusal)),
+                _ => (200, "text/event-stream", frame(start()) + &text_end("OK")),
+            };
+            Ok(HttpResponse {
+                status,
+                headers: vec![("content-type".into(), kind.into())],
+                body: Box::pin(stream::once(async move { Ok(Bytes::from(body)) })),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn concurrent_limit_waits_and_retries() {
+    for sse in [false, true] {
+        let mock = Arc::new(BusyOnce { sse, calls: Mutex::new(0) });
+        let plugin = Arc::new(
+            ClaudeAccChat::new(Arc::new(MemoryStore::new(credentials())), mock.clone())
+                .with_runtime(Arc::new(TokioClock), Arc::new(TokioSpawner)),
+        );
+        let endpoint = ClaudeAccChat::endpoint().with_plugin(plugin.clone());
+        let core = Core::builder(mock.clone()).build();
+        let mut generation = core
+            .generate(&endpoint, &request(false), &options("busy"), &CancelToken::new())
+            .await
+            .unwrap();
+        while let Some(event) = generation.next().await {
+            event.unwrap();
+        }
+        assert_eq!(*mock.calls.lock().unwrap(), 2, "sse: {sse}");
+    }
+}

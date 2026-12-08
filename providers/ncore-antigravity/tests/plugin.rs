@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -7,7 +8,7 @@ use ncore::{
     CancelToken, Core, HttpRequest, HttpResponse, InboundRequest, PassthroughBody,
     PassthroughOptions, Transport, TransportError,
 };
-use ncore_antigravity::{Account, Antigravity};
+use ncore_antigravity::{Account, Antigravity, Routes};
 use serde_json::Value;
 
 /// Fake Google: token endpoint plus Cloud Code that rate-limits the first account.
@@ -151,7 +152,8 @@ async fn stream_fails_over_and_is_unwrapped() {
     assert_eq!(env["project"], "managed-a2");
     assert_eq!(env["model"], "gemini-3.1-pro-low");
     assert_eq!(env["request"]["contents"][0]["parts"][0]["text"], "hello");
-    assert_eq!(env["request"]["sessionId"].as_str().unwrap().len(), 32);
+    assert!(env["request"]["sessionId"].as_str().unwrap().parse::<i64>().is_ok());
+    assert_eq!(header(&last.headers, "accept"), None);
 }
 
 #[tokio::test]
@@ -179,6 +181,41 @@ async fn full_body_is_unwrapped_and_token_cached() {
     let seen = google.seen.lock().unwrap();
     let refreshes = seen.iter().filter(|r| r.url.contains("oauth2")).count();
     assert_eq!(refreshes, 2, "one refresh per account, then cached");
+}
+
+#[tokio::test]
+async fn routes_skip_accounts_without_the_model_and_try_preferred_first() {
+    let send = |routes: Routes| async move {
+        let google = Arc::new(FakeGoogle::default());
+        let plugin = Arc::new(Antigravity::new(accounts()));
+        plugin.set_routes(routes);
+        let core = Core::builder(google.clone()).build();
+        let ep = Antigravity::endpoint().with_plugin(plugin);
+        let resp = core
+            .passthrough(&ep, inbound("generateContent"), PassthroughOptions::default(), &CancelToken::new())
+            .await
+            .unwrap();
+        let tokens: Vec<_> = google
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.contains("oauth2"))
+            .map(|r| String::from_utf8(r.body.to_vec()).unwrap().contains("refresh_token=r1"))
+            .collect();
+        (resp.status, tokens)
+    };
+    let model = HashSet::from(["gemini-3.1-pro-low".to_owned()]);
+    let only_a1 = Routes {
+        served: HashMap::from([("a1".into(), model.clone()), ("a2".into(), HashSet::new())]),
+        ..Routes::default()
+    };
+    assert_eq!(send(only_a1).await, (429, vec![true]), "a2 lacks the model, so only a1 is tried");
+    let a2_first = Routes {
+        preferred: HashSet::from(["a2".to_owned()]),
+        ..Routes::default()
+    };
+    assert_eq!(send(a2_first).await, (200, vec![false]), "the preferred account goes first");
 }
 
 #[tokio::test]

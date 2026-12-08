@@ -12,6 +12,7 @@ pub mod browser_panel {
     pub use super::browse::{chrome_connected, chrome_link, clear_cache, clear_site_data, close_tab as close, go, history, open_tab as open, reload, send_events_to, stored, stream, tabs_of};
 }
 pub use jobs::Jobs;
+pub(crate) use browse::cdp::Chrome;
 
 use crate::sessions::{Interrupt, Sessions, Spawner};
 use crate::skills::Skill;

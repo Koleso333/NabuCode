@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -39,7 +41,7 @@ pub fn prepare(body: &mut Value, model: &str, gemini_cap: Option<u64>) {
     let fam = family(model);
     let root = obj(body);
     fix_contents(root, fam);
-    fix_tools(root, fam);
+    fix_tools(root);
     fix_generation(root, model, fam, gemini_cap);
     inject_system(root);
 }
@@ -100,7 +102,7 @@ fn fix_contents(root: &mut Map<String, Value>, fam: Family) {
     }
 }
 
-fn fix_tools(root: &mut Map<String, Value>, fam: Family) {
+fn fix_tools(root: &mut Map<String, Value>) {
     let mut any = false;
     if let Some(Value::Array(tools)) = root.get_mut("tools") {
         for tool in tools.iter_mut() {
@@ -125,7 +127,7 @@ fn fix_tools(root: &mut Map<String, Value>, fam: Family) {
             }
         }
     }
-    if any && fam == Family::Claude && !root.contains_key("toolConfig") {
+    if any && !root.contains_key("toolConfig") {
         root.insert(
             "toolConfig".into(),
             json!({"functionCallingConfig": {"mode": "VALIDATED"}}),
@@ -214,10 +216,13 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Stable id from the account and first user text, so Cloud Code can keep its cache warm.
-pub fn session_id(body: &Value, email: &str) -> String {
-    let digest = Sha256::digest(format!("{email}:{}", first_user_text(body)).as_bytes());
-    hex(&digest)[..32].to_owned()
+/// Session id in the CLI's form, a signed int64: one per conversation on one account keeps the cache warm.
+pub fn session_id(email: &str, conversation: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in format!("{email}{conversation}").bytes() {
+        hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
+    }
+    (hash as i64).to_string()
 }
 
 /// Key of a conversation: the same for every request that continues it.
@@ -245,35 +250,130 @@ fn first_user_text(body: &Value) -> String {
 pub fn uuid4() -> String {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).expect("system randomness");
+    uuid_of(b)
+}
+
+fn uuid_of(mut b: [u8; 16]) -> String {
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h = hex(&b);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    )
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
-/// Wraps a prepared Gemini request into the Cloud Code envelope.
-pub fn envelope(mut google: Value, model: &str, project: &str, session: &str) -> Value {
-    obj(&mut google).insert("sessionId".into(), json!(session));
+/// Uuid that stays the same for every request of a conversation.
+fn stable_uuid(kind: &str, conversation: &str) -> String {
+    let digest = Sha256::digest(format!("{kind}:{conversation}").as_bytes());
+    uuid_of(digest[..16].try_into().expect("16 bytes"))
+}
+
+/// `gemini-4-neon` with level XHIGH → `gemini-4-neon-xhigh`; without a known level medium.
+pub fn leveled_model(model: &str, body: &Value, levels: &HashMap<String, Vec<String>>) -> String {
+    let Some(known) = levels.get(model) else {
+        return model.to_owned();
+    };
+    let asked = body["generationConfig"]["thinkingConfig"]["thinkingLevel"]
+        .as_str()
+        .map(str::to_ascii_lowercase);
+    let level = asked
+        .filter(|l| known.contains(l))
+        .or_else(|| known.iter().find(|l| *l == "medium").cloned())
+        .or_else(|| known.last().cloned());
+    match level {
+        Some(level) => format!("{model}-{level}"),
+        None => model.to_owned(),
+    }
+}
+
+/// Wraps a prepared Gemini request into the Cloud Code envelope, fields in the CLI's order.
+pub fn envelope(mut google: Value, model: &str, project: &str, session: &str, conversation: &str) -> Value {
+    let trajectory = stable_uuid("trajectory", conversation);
+    let step = google["contents"].as_array().map_or(1, |c| c.len().max(1));
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let agent = stable_uuid("agent", conversation);
+    let request = obj(&mut google);
+    request.insert("sessionId".into(), json!(session));
+    request.insert(
+        "labels".into(),
+        json!({"last_step_index": (step - 1).to_string(), "trajectory_id": trajectory}),
+    );
     json!({
         "project": project,
-        "model": model,
+        "requestId": format!("agent/{agent}/{millis}/{trajectory}/{step}"),
         "request": google,
+        "model": model,
         "userAgent": "antigravity",
         "requestType": "agent",
-        "requestId": format!("agent-{}", uuid4()),
     })
+}
+
+/// Joins the SSE answer into the reply `generateContent` would give, still wrapped in `response`.
+pub fn join_stream(raw: &[u8]) -> Value {
+    let mut parts: Vec<Value> = Vec::new();
+    let mut reply = Map::new();
+    let mut finish = None;
+    for line in String::from_utf8_lossy(raw).lines() {
+        let Some(data) = line.strip_prefix("data:") else { continue };
+        let Ok(mut event) = serde_json::from_str::<Value>(data.trim()) else { continue };
+        let event = if event.get("response").is_some() { event["response"].take() } else { event };
+        let candidate = &event["candidates"][0];
+        if let Some(reason) = candidate.get("finishReason") {
+            finish = Some(reason.clone());
+        }
+        for part in candidate["content"]["parts"].as_array().into_iter().flatten() {
+            add_part(&mut parts, part.clone());
+        }
+        for key in ["usageMetadata", "modelVersion", "responseId"] {
+            if let Some(value) = event.get(key) {
+                reply.insert(key.into(), value.clone());
+            }
+        }
+    }
+    let mut candidate = json!({"content": {"role": "model", "parts": parts}});
+    if let Some(reason) = finish {
+        candidate["finishReason"] = reason;
+    }
+    let mut joined = Map::from_iter([("candidates".to_owned(), json!([candidate]))]);
+    joined.extend(reply);
+    json!({"response": joined})
+}
+
+// Text pieces of one kind join into a single part; the signature that ends them stays on it.
+fn add_part(parts: &mut Vec<Value>, part: Value) {
+    let is_text = |p: &Value| p.get("text").is_some() && p.get("functionCall").is_none();
+    if let Some(last) = parts.last_mut()
+        && is_text(last)
+        && is_text(&part)
+        && last.get("thought") == part.get("thought")
+        && last.get("thoughtSignature").is_none()
+    {
+        let text = format!("{}{}", last["text"].as_str().unwrap_or(""), part["text"].as_str().unwrap_or(""));
+        last["text"] = json!(text);
+        if let Some(signature) = part.get("thoughtSignature") {
+            last["thoughtSignature"] = signature.clone();
+        }
+        return;
+    }
+    parts.push(part);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn level_goes_into_the_model_id() {
+        let levels = HashMap::from([(
+            "gemini-4-neon".to_owned(),
+            vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+        )]);
+        let with = |level: &str| json!({"generationConfig": {"thinkingConfig": {"thinkingLevel": level}}});
+        assert_eq!(leveled_model("gemini-4-neon", &with("XHIGH"), &levels), "gemini-4-neon-xhigh");
+        assert_eq!(leveled_model("gemini-4-neon", &json!({}), &levels), "gemini-4-neon-medium");
+        assert_eq!(leveled_model("gemini-4-neon", &with("MINIMAL"), &levels), "gemini-4-neon-medium");
+        assert_eq!(leveled_model("gemini-3-flash", &with("LOW"), &levels), "gemini-3-flash");
+    }
 
     #[test]
     fn parses_url() {
@@ -313,7 +413,7 @@ mod tests {
         let sys = &b["systemInstruction"];
         assert_eq!(sys["role"], "user");
         assert_eq!(sys["parts"][1]["text"], "be brief");
-        assert!(b.get("toolConfig").is_none());
+        assert_eq!(b["toolConfig"]["functionCallingConfig"]["mode"], "VALIDATED");
     }
 
     #[test]
@@ -349,12 +449,47 @@ mod tests {
 
     #[test]
     fn session_id_is_stable() {
-        let b = json!({"contents": [{"role": "user", "parts": [{"text": "a"}, {"text": "b"}]}]});
-        let s = session_id(&b, "x@y");
-        assert_eq!(s.len(), 32);
-        assert_eq!(s, session_id(&b, "x@y"));
-        assert_ne!(s, session_id(&b, "z@y"));
+        let s = session_id("x@y", "chat");
+        assert!(s.parse::<i64>().is_ok());
+        assert_eq!(s, session_id("x@y", "chat"));
+        assert_ne!(s, session_id("z@y", "chat"));
+        assert_ne!(s, session_id("x@y", "other"));
         assert_eq!(uuid4().len(), 36);
+    }
+
+    #[test]
+    fn stream_joins_into_one_reply() {
+        let raw = br#"data: {"response": {"candidates": [{"content": {"parts": [{"text": "hm", "thought": true}]}}]}}
+
+data: {"response": {"candidates": [{"content": {"parts": [{"text": "!", "thought": true, "thoughtSignature": "sig"}, {"text": "o"}]}}]}}
+
+data: {"response": {"candidates": [{"content": {"parts": [{"text": "k"}]}, "finishReason": "STOP"}], "usageMetadata": {"totalTokenCount": 3}, "modelVersion": "g"}}
+"#;
+        assert_eq!(
+            join_stream(raw),
+            json!({"response": {
+                "candidates": [{"content": {"role": "model", "parts": [
+                    {"text": "hm!", "thought": true, "thoughtSignature": "sig"},
+                    {"text": "ok"}
+                ]}, "finishReason": "STOP"}],
+                "usageMetadata": {"totalTokenCount": 3},
+                "modelVersion": "g"
+            }})
+        );
+    }
+
+    #[test]
+    fn envelope_follows_the_cli() {
+        let body = json!({"contents": [{"role": "user", "parts": [{"text": "a"}]}, {"role": "model", "parts": []}, {"role": "user", "parts": []}]});
+        let env = envelope(body.clone(), "m", "p", "-5", "chat");
+        let keys: Vec<&String> = env.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["project", "requestId", "request", "model", "userAgent", "requestType"]);
+        let trajectory = env["request"]["labels"]["trajectory_id"].as_str().unwrap();
+        let id: Vec<&str> = env["requestId"].as_str().unwrap().split('/').collect();
+        assert_eq!((id[0], id[3], id[4]), ("agent", trajectory, "3"));
+        assert_eq!(env["request"]["labels"]["last_step_index"], "2");
+        assert_eq!(env["request"]["sessionId"], "-5");
+        assert_eq!(envelope(body, "m", "p", "-5", "chat")["request"]["labels"]["trajectory_id"], trajectory);
     }
 }
 

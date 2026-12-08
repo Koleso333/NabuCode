@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use crate::account::Account;
 use crate::consts::{
-    ENDPOINT_DAILY, ENDPOINT_PROD, Family, client_headers, client_metadata, family,
+    ENDPOINT_PROD, Family, client_headers, client_metadata, family,
 };
 use crate::oauth::{self, Sender};
 
@@ -30,58 +30,49 @@ pub struct AccountQuota {
 }
 
 /// Only `paidTier` marks a subscription; `standard-tier` is the base tier every account gets.
-fn parse_tier(v: &Value) -> &'static str {
+/// `free`, `pro` or `ultra`; a trial plan (`Google AI Pro · Trial`, e.g. Jio's) reads as `pro | Trial`.
+fn parse_tier(v: &Value) -> String {
     let Some(paid) = v["paidTier"]["id"].as_str() else {
-        return "free";
+        return "free".into();
     };
     let low = paid.to_ascii_lowercase();
-    if low.contains("ultra") {
+    let tier = if low.contains("ultra") {
         "ultra"
     } else if low.contains("free") {
-        "free"
+        return "free".into();
     } else {
         "pro"
+    };
+    let name = v["paidTier"]["name"].as_str().unwrap_or("").to_ascii_lowercase();
+    if name.contains("trial") {
+        format!("{tier} | Trial")
+    } else {
+        tier.into()
     }
 }
 
 /// Tier and project reported by `loadCodeAssist`.
-pub async fn load_tier(
-    transport: &dyn Transport,
-    token: &str,
-    project_hint: Option<&str>,
-) -> Result<(String, Option<String>), Error> {
-    let sender = Sender::Transport(transport);
-    let mut metadata = client_metadata();
-    if let Some(p) = project_hint {
-        metadata["duetProject"] = json!(p);
+pub async fn load_tier(transport: &dyn Transport, token: &str) -> Result<(String, Option<String>), Error> {
+    let mut headers = client_headers();
+    headers.push(("authorization".into(), format!("Bearer {token}")));
+    let req = HttpRequest {
+        method: "POST".into(),
+        url: format!("{ENDPOINT_PROD}/v1internal:loadCodeAssist"),
+        headers,
+        body: json!({"metadata": client_metadata()}).to_string().into(),
+    };
+    let resp = Sender::Transport(transport).send(req).await?;
+    let status = resp.status;
+    let raw = oauth::read_body(resp).await?;
+    if status >= 400 {
+        return Err(crate::fail(format!("loadCodeAssist: {status} {}", String::from_utf8_lossy(&raw))));
     }
-    let mut last = None;
-    for ep in [ENDPOINT_PROD, ENDPOINT_DAILY] {
-        let mut headers = client_headers();
-        headers.push(("authorization".into(), format!("Bearer {token}")));
-        let req = HttpRequest {
-            method: "POST".into(),
-            url: format!("{ep}/v1internal:loadCodeAssist"),
-            headers,
-            body: json!({"metadata": metadata, "mode": 1}).to_string().into(),
-        };
-        let resp = sender.send(req).await?;
-        let status = resp.status;
-        let raw = oauth::read_body(resp).await?;
-        if status >= 400 {
-            last = Some(format!("{ep}: {status} {}", String::from_utf8_lossy(&raw)));
-            continue;
-        }
-        let v: Value = serde_json::from_slice(&raw).map_err(|e| crate::fail(e.to_string()))?;
-        let project = match &v["cloudaicompanionProject"] {
-            Value::String(p) => Some(p.clone()),
-            o => o["id"].as_str().map(str::to_owned),
-        };
-        return Ok((parse_tier(&v).into(), project));
-    }
-    Err(crate::fail(
-        last.unwrap_or_else(|| "loadCodeAssist failed".into()),
-    ))
+    let v: Value = serde_json::from_slice(&raw).map_err(|e| crate::fail(e.to_string()))?;
+    let project = match &v["cloudaicompanionProject"] {
+        Value::String(p) => Some(p.clone()),
+        o => o["id"].as_str().map(str::to_owned),
+    };
+    Ok((parse_tier(&v), project))
 }
 
 /// Refreshes the token, reads the tier and lists model quotas; errors land in the report.
@@ -106,13 +97,7 @@ pub async fn check_account(
         let token = oauth::refresh(Sender::Transport(transport), account.oauth_refresh_token())
             .await?
             .token;
-        let plain = account
-            .refresh_token
-            .split('|')
-            .nth(1)
-            .filter(|s| !s.is_empty());
-        let hint = plain.map(str::to_owned).or(account.project_id.clone());
-        let (tier, found) = load_tier(transport, &token, hint.as_deref()).await?;
+        let (tier, found) = load_tier(transport, &token).await?;
         let project = found.or_else(|| account.project());
         let models = models_with_token(transport, &token, project.as_deref(), endpoints).await?;
         Ok::<_, Error>((tier, project, models))
@@ -224,6 +209,10 @@ mod tests {
         assert_eq!(
             parse_tier(&json!({"paidTier":{"id":"g1-ultra-tier"}})),
             "ultra"
+        );
+        assert_eq!(
+            parse_tier(&json!({"paidTier":{"id":"g1-pro-tier","name":"Google AI Pro · Trial"}})),
+            "pro | Trial"
         );
     }
 }

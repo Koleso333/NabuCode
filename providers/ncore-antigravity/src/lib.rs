@@ -5,8 +5,8 @@ pub mod quota;
 pub mod request;
 pub mod schema;
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -29,7 +29,7 @@ const MAX_STICKY: usize = 1000;
 /// Tunables; defaults match ReProxy.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Cloud Code hosts tried in order for each account.
+    /// Cloud Code hosts tried in order for each account; the CLI generates only on daily.
     pub endpoints: Vec<String>,
     /// Cap on Gemini `maxOutputTokens`; `None` leaves it to the backend.
     pub gemini_max_output_tokens: Option<u64>,
@@ -38,7 +38,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            endpoints: vec![ENDPOINT_DAILY.into(), ENDPOINT_PROD.into()],
+            endpoints: vec![ENDPOINT_DAILY.into()],
             gemini_max_output_tokens: Some(GEMINI_MAX_OUTPUT_TOKENS),
         }
     }
@@ -58,10 +58,26 @@ struct State {
     sticky: HashMap<String, String>,
 }
 
+/// What the caller knows about its accounts from their model lists.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Routes {
+    /// Models Cloud Code serves only per thinking level, as `{model}-{level}`: model → its levels.
+    pub levels: HashMap<String, Vec<String>>,
+    /// Upstream model ids each account serves, by email; an account missing here is tried for any model.
+    pub served: HashMap<String, HashSet<String>>,
+    /// Accounts tried before the rest.
+    pub preferred: HashSet<String>,
+}
+
+/// Hears about a 403 an account got: its email and the error body.
+pub type Reporter = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
+
 /// Serves Gemini-format requests through Google Cloud Code with OAuth accounts and failover.
 pub struct Antigravity {
     accounts: Vec<Account>,
     config: Config,
+    routes: Mutex<Routes>,
+    reporter: Mutex<Option<Reporter>>,
     state: Mutex<State>,
 }
 
@@ -86,8 +102,19 @@ impl Antigravity {
         Self {
             accounts: accounts.into_iter().filter(|a| a.enabled).collect(),
             config,
+            routes: Mutex::default(),
+            reporter: Mutex::default(),
             state: Mutex::default(),
         }
+    }
+
+    pub fn set_routes(&self, routes: Routes) {
+        *self.routes.lock().unwrap() = routes;
+    }
+
+    /// Bans and verification requests come only as a 403 on a real request, so the caller learns of them here.
+    pub fn set_reporter(&self, reporter: Reporter) {
+        *self.reporter.lock().unwrap() = Some(reporter);
     }
 
     pub fn config(&self) -> &Config {
@@ -99,8 +126,9 @@ impl Antigravity {
         Endpoint::new(Format::Gemini, ENDPOINT_PROD).with_signature_namespace(NAME)
     }
 
-    /// The conversation's own account first, then round-robin so load spreads across accounts.
+    /// Accounts serving `model`: the conversation's own first, then preferred ones, each group round-robin.
     fn ordered(&self, model: &str, conversation: &str) -> Vec<&Account> {
+        let routes = self.routes.lock().unwrap().clone();
         let n = self.accounts.len();
         let start = {
             let mut s = self.state.lock().unwrap();
@@ -114,6 +142,7 @@ impl Antigravity {
         let sticky = state.sticky.get(conversation).cloned();
         let mut ordered: Vec<&Account> = (0..n)
             .map(|i| &self.accounts[(start + i) % n])
+            .filter(|a| routes.served.get(&a.email).is_none_or(|models| models.contains(model)))
             .filter(|a| {
                 !state
                     .cooldowns
@@ -123,6 +152,7 @@ impl Antigravity {
                         .contains_key(&(a.email.clone(), model.to_owned()))
             })
             .collect();
+        ordered.sort_by_key(|a| !routes.preferred.contains(&a.email));
         if let Some(i) = ordered.iter().position(|a| Some(&a.email) == sticky.as_ref()) {
             let own = ordered.remove(i);
             ordered.insert(0, own);
@@ -181,13 +211,10 @@ impl Antigravity {
         self.state.lock().unwrap().tokens.remove(email);
     }
 
-    fn headers(token: &str, model: &str, session: &str, streaming: bool) -> Vec<(String, String)> {
+    // The CLI asks for SSE only through `?alt=sse`, without an `accept` header.
+    fn headers(token: &str, model: &str) -> Vec<(String, String)> {
         let mut h = client_headers();
         h.push(("authorization".into(), format!("Bearer {token}")));
-        h.push(("x-machine-session-id".into(), session.into()));
-        if streaming {
-            h.push(("accept".into(), "text/event-stream".into()));
-        }
         if consts::family(model) == Family::Claude && consts::is_thinking(model) {
             h.push((
                 "anthropic-beta".into(),
@@ -195,6 +222,31 @@ impl Antigravity {
             ));
         }
         h
+    }
+
+    /// The CLI always streams; a plain `generateContent` caller gets the stream joined into one reply.
+    async fn joined(resp: HttpResponse) -> Result<HttpResponse, Error> {
+        let raw = oauth::read_body(resp).await?;
+        let body = Bytes::from(request::join_stream(&raw).to_string());
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: Box::pin(futures_util::stream::once(async move { Ok(body) })),
+        })
+    }
+
+    async fn report(&self, email: &str, resp: HttpResponse) -> Result<HttpResponse, Error> {
+        let Some(reporter) = self.reporter.lock().unwrap().clone() else {
+            return Ok(resp);
+        };
+        let headers = resp.headers.clone();
+        let raw = oauth::read_body(resp).await?;
+        reporter(email, &raw);
+        Ok(HttpResponse {
+            status: 403,
+            headers,
+            body: Box::pin(futures_util::stream::once(async move { Ok(raw) })),
+        })
     }
 
     async fn send(&self, req: HttpRequest, next: Next<'_>) -> Result<HttpResponse, Error> {
@@ -207,13 +259,14 @@ impl Antigravity {
         };
         let google: Value =
             serde_json::from_slice(&req.body).map_err(|e| fail(format!("request body: {e}")))?;
+        let levels = self.routes.lock().unwrap().levels.clone();
+        let model = request::leveled_model(&model, &google, &levels);
         if self.accounts.is_empty() {
             return Err(fail("no accounts configured"));
         }
         if self.config.endpoints.is_empty() {
             return Err(fail("no endpoints configured"));
         }
-        let query = if streaming { "?alt=sse" } else { "" };
         let mut last: Option<HttpResponse> = None;
         let mut last_err = None;
         let conversation = request::conversation(&google);
@@ -229,14 +282,14 @@ impl Antigravity {
             let project = account
                 .project()
                 .unwrap_or_else(|| consts::DEFAULT_PROJECT_ID.into());
-            let session = request::session_id(&google, &account.email);
-            let body = request::envelope(google.clone(), &model, &project, &session);
+            let session = request::session_id(&account.email, &conversation);
+            let body = request::envelope(google.clone(), &model, &project, &session, &conversation);
             let body = Bytes::from(body.to_string());
             for base in &self.config.endpoints {
                 let attempt = HttpRequest {
                     method: "POST".into(),
-                    url: format!("{}/v1internal:{method}{query}", base.trim_end_matches('/')),
-                    headers: Self::headers(&token, &model, &session, streaming),
+                    url: format!("{}/v1internal:streamGenerateContent?alt=sse", base.trim_end_matches('/')),
+                    headers: Self::headers(&token, &model),
                     body: body.clone(),
                 };
                 let resp = match next.run(attempt).await {
@@ -248,13 +301,14 @@ impl Antigravity {
                 };
                 if resp.status < 400 {
                     self.remember(&conversation, &account.email);
-                    return Ok(resp);
+                    return if streaming { Ok(resp) } else { Self::joined(resp).await };
                 }
                 let status = resp.status;
                 if !is_failover(status) {
                     return Ok(resp);
                 }
                 let delay = Self::retry_delay(&resp);
+                let resp = if status == 403 { self.report(&account.email, resp).await? } else { resp };
                 last = Some(resp);
                 if matches!(status, 401 | 402 | 403 | 429) {
                     if status == 401 {

@@ -1,21 +1,55 @@
+use std::collections::HashMap;
+
 use nabu_protocol::{Model, Quota};
 use serde_json::Value;
 
 const EFFORTS: [&str; 4] = ["minimal", "low", "medium", "high"];
 
 /// Chat models from a raw `fetchAvailableModels` reply, named from their ids.
+/// A model served per thinking level (`gemini-4-neon-high`, ...) becomes one model with those levels as efforts.
 pub fn chat_models(reply: &Value) -> Vec<Model> {
-    let mut out: Vec<Model> = reply["models"]
-        .as_object()
+    let levels = levels(reply);
+    let all = reply["models"].as_object();
+    // Ids under a leveled model that are not its levels (`-sonar`, `-tiered-high`) are Antigravity's own variants.
+    let mut out: Vec<Model> = all
         .into_iter()
         .flatten()
+        .filter(|(id, _)| !levels.keys().any(|base| id.starts_with(&format!("{base}-"))))
         .filter_map(|(id, info)| chat_model(id, info))
         .collect();
+    for (base, efforts) in &levels {
+        let served = efforts
+            .iter()
+            .find_map(|level| all?.get(&format!("{base}-{level}")));
+        if let (Some(info), Some(family)) = (served, family(base)) {
+            let name = reply["groupedModels"][base]["displayName"]
+                .as_str()
+                .map_or_else(|| display_name(base), str::to_owned);
+            out.push(model(base, name, family, efforts.clone(), info));
+        }
+    }
     out.sort_by(crate::models::strongest_first);
     out
 }
 
-/// Quota per family; every model of a family shares one, so the lowest one stands for it.
+/// Thinking levels of models Cloud Code serves only as `{model}-{level}`.
+pub fn levels(reply: &Value) -> HashMap<String, Vec<String>> {
+    reply["groupedModels"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(base, group)| {
+            let levels: Vec<String> = group["supportedThinkingLevels"]
+                .as_array()?
+                .iter()
+                .filter_map(|l| l["thinkingSuffix"].as_str().map(str::to_owned))
+                .collect();
+            (!levels.is_empty()).then(|| (base.clone(), levels))
+        })
+        .collect()
+}
+
+/// Quota per family, Gemini first; every model of a family shares one, so the lowest one stands for it.
 pub fn quotas(reply: &Value) -> Vec<Quota> {
     let mut out: Vec<Quota> = Vec::new();
     for (id, info) in reply["models"].as_object().into_iter().flatten() {
@@ -42,13 +76,15 @@ pub fn quotas(reply: &Value) -> Vec<Quota> {
             }),
         }
     }
-    out.sort_by(|a, b| a.family.cmp(&b.family));
+    out.sort_by_key(|q| q.family != "gemini");
     out
 }
 
 fn chat_model(id: &str, info: &Value) -> Option<Model> {
     let family = family(id)?;
-    if info["isInternal"] == true || ["image", "agent", "latest"].iter().any(|w| id.contains(w)) {
+    if info["isInternal"] == true
+        || ["image", "agent", "latest", "disabled"].iter().any(|w| id.contains(w))
+    {
         return None;
     }
     let name = display_name(id);
@@ -58,17 +94,21 @@ fn chat_model(id: &str, info: &Value) -> Option<Model> {
     {
         return None;
     }
-    Some(Model {
+    Some(model(id, name, family, efforts(id, family), info))
+}
+
+fn model(id: &str, name: String, family: &str, efforts: Vec<String>, info: &Value) -> Model {
+    Model {
         id: id.to_owned(),
         name,
         family: family.to_owned(),
-        efforts: efforts(id, family),
+        efforts,
         context: info["maxTokens"].as_u64().unwrap_or(0),
         output: info["maxOutputTokens"].as_u64().unwrap_or(0),
         images: info["supportsImages"] == true,
         fast: false,
         older: false,
-    })
+    }
 }
 
 fn family(id: &str) -> Option<&'static str> {
@@ -141,11 +181,11 @@ mod tests {
         assert_eq!(quota.len(), 2);
         assert_eq!(
             (quota[0].family.as_str(), quota[0].remaining),
-            ("claude", 0.8)
+            ("gemini", 1.0)
         );
         assert_eq!(
             (quota[1].family.as_str(), quota[1].remaining),
-            ("gemini", 1.0)
+            ("claude", 0.8)
         );
     }
 
@@ -176,6 +216,45 @@ mod tests {
     }
 
     #[test]
+    fn leveled_models_collapse_into_one_with_efforts() {
+        let reply = json!({
+            "models": {
+                "claude-opus-5-5-low": {"displayName": "Claude Opus 5.5 (Low)", "maxTokens": 1000000},
+                "claude-opus-5-5-high": {"displayName": "Claude Opus 5.5 (High)", "maxTokens": 1000000},
+                "claude-opus-5-5-disabled": {"displayName": "Claude Opus 5.5"},
+                "gemini-4-neon-high": {"displayName": "Gemini 4 Neon (High)", "maxOutputTokens": 262144},
+                "gemini-4-neon-xhigh": {"displayName": "Gemini 4 Neon (XHigh)"},
+                "gemini-4-hydrogen-sonar": {},
+                "gemini-4-hydrogen-tiered-high": {"displayName": "Gemini 4 Hydrogen (High)"},
+                "gemini-3-flash": {"displayName": "Gemini 3 Flash"},
+            },
+            "groupedModels": {
+                "claude-opus-5-5": {"displayName": "Claude Opus 5.5", "supportedThinkingLevels": [
+                    {"thinkingSuffix": "low"}, {"thinkingSuffix": "medium"}, {"thinkingSuffix": "high"}]},
+                "gemini-4-neon": {"displayName": "Gemini 4 Neon", "supportedThinkingLevels": [
+                    {"thinkingSuffix": "low"}, {"thinkingSuffix": "high"}, {"thinkingSuffix": "xhigh"}]},
+                "gemini-4-hydrogen": {"displayName": "Gemini 4 Hydrogen", "supportedThinkingLevels": [
+                    {"thinkingSuffix": "high"}]},
+            },
+        });
+        let models = chat_models(&reply);
+        let rows: Vec<_> = models
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str(), m.efforts.join(",")))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("claude-opus-5-5", "Claude Opus 5.5", "low,medium,high".into()),
+                ("gemini-4-neon", "Gemini 4 Neon", "low,high,xhigh".into()),
+                ("gemini-3-flash", "Gemini 3 Flash", "minimal,low,medium,high".into()),
+            ]
+        );
+        assert_eq!(models[0].context, 1000000);
+        assert_eq!(models[1].output, 262144);
+    }
+
+    #[test]
     fn strongest_models_come_first() {
         let ids = [
             "gemini-3.1-flash-lite",
@@ -202,6 +281,34 @@ mod tests {
                 "Gemini 2.5 Pro",
                 "Gemini 3.5 Flash Lite",
                 "Gemini 3.1 Flash Lite",
+            ]
+        );
+    }
+
+    #[test]
+    fn current_lineup_is_ordered_by_strength() {
+        let ids = [
+            "gemini-3.5-flash-lite",
+            "gemini-4-hydrogen",
+            "claude-sonnet-5-5",
+            "gemini-3.8-flash-tiered",
+            "gemini-4-neon",
+            "claude-opus-5-5",
+            "gemini-4-carbon",
+        ];
+        let mut models: Vec<Model> = ids.iter().filter_map(|id| chat_model(id, &json!({}))).collect();
+        models.sort_by(crate::models::strongest_first);
+        let names: Vec<_> = models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Claude Opus 5.5",
+                "Claude Sonnet 5.5",
+                "Gemini 4 Carbon",
+                "Gemini 4 Neon",
+                "Gemini 4 Hydrogen",
+                "Gemini 3.8 Flash",
+                "Gemini 3.5 Flash Lite",
             ]
         );
     }

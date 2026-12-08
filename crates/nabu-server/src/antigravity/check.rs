@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use nabu_protocol::{AccountStatus, Model, Quota};
@@ -22,15 +23,21 @@ const PROBE_MODELS: [&str; 3] = [
 pub struct Report {
     pub tier: Option<String>,
     pub models: Vec<Model>,
+    pub levels: HashMap<String, Vec<String>>,
+    /// Every upstream model id the account lists, levels included.
+    pub served: HashSet<String>,
     pub quota: Vec<Quota>,
     pub status: AccountStatus,
 }
 
 /// Token, tier and model list; with `probe` also one real request through the account.
+/// Without it the account's state comes from its quota, as in the client.
 pub async fn check(net: &Arc<HyperTransport>, account: &Account, probe: bool) -> Report {
     let mut report = Report {
         tier: None,
         models: Vec::new(),
+        levels: HashMap::new(),
+        served: HashSet::new(),
         quota: Vec::new(),
         status: AccountStatus::Unchecked,
     };
@@ -48,7 +55,7 @@ pub async fn check(net: &Arc<HyperTransport>, account: &Account, probe: bool) ->
             return report;
         }
     };
-    match quota::load_tier(&**net, &token, account.project().as_deref()).await {
+    match quota::load_tier(&**net, &token).await {
         Ok((tier, _)) => report.tier = Some(tier),
         Err(e) => {
             report.status = AccountStatus::Error {
@@ -60,6 +67,8 @@ pub async fn check(net: &Arc<HyperTransport>, account: &Account, probe: bool) ->
     match fetch_models(net, &token, account).await {
         Ok(reply) => {
             report.models = models::chat_models(&reply);
+            report.levels = models::levels(&reply);
+            report.served = reply["models"].as_object().into_iter().flatten().map(|(id, _)| id.clone()).collect();
             report.quota = models::quotas(&reply);
         }
         Err(message) => {
@@ -67,9 +76,11 @@ pub async fn check(net: &Arc<HyperTransport>, account: &Account, probe: bool) ->
             return report;
         }
     }
-    if probe {
-        report.status = probe_account(net, account, &report.models, &report.quota).await;
-    }
+    report.status = if probe {
+        probe_account(net, account, &report.models, &report.quota).await
+    } else {
+        quota_status(&report.quota)
+    };
     report
 }
 
@@ -91,7 +102,7 @@ async fn fetch_models(
     headers.push(("authorization".into(), format!("Bearer {token}")));
     let body = json!({ "project": account.project() }).to_string();
     let mut last = String::new();
-    for base in ncore_antigravity::Config::default().endpoints {
+    for base in [consts::ENDPOINT_DAILY, consts::ENDPOINT_PROD] {
         let req = HttpRequest {
             method: "POST".into(),
             url: format!("{base}/v1internal:fetchAvailableModels"),
@@ -124,6 +135,52 @@ fn has_quota(models: &[Model], quota: &[Quota], model: &str) -> bool {
         .iter()
         .find(|q| &q.family == family)
         .is_some_and(|q| q.remaining > 0.0)
+}
+
+/// Google sends verification and ban appeal links somewhere in a 403's `details`.
+fn account_link(raw: &[u8]) -> Option<String> {
+    fn find(value: &Value) -> Option<String> {
+        match value {
+            Value::Object(map) => ["validation_url", "appeal_url"]
+                .iter()
+                .find_map(|key| map.get(*key).and_then(Value::as_str))
+                .map(str::to_owned)
+                .or_else(|| map.values().find_map(find)),
+            Value::Array(items) => items.iter().find_map(find),
+            _ => None,
+        }
+    }
+    find(&serde_json::from_slice(raw).ok()?).filter(|url| url.starts_with("https://"))
+}
+
+fn error_message(status: u16, error: &ProviderError) -> String {
+    let mut message = format!("HTTP {status}: {}", error.message.trim());
+    if let Some(url) = account_link(&error.raw) {
+        message.push('\n');
+        message.push_str(&url);
+    }
+    message
+}
+
+/// A 403 from a chat that is about the whole account (ban or verification), as the account's error.
+pub fn account_error(raw: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(raw);
+    if !text.contains("TOS_VIOLATION") && account_link(raw).is_none() {
+        return None;
+    }
+    let error = ProviderError::parse(Format::Gemini, Some(403), raw.to_vec().into());
+    Some(error_message(403, &error))
+}
+
+/// Like the client, the account is at its limit only when every quota it shows is used up.
+fn quota_status(quota: &[Quota]) -> AccountStatus {
+    if quota.is_empty() || quota.iter().any(|q| q.remaining > 0.0) {
+        return AccountStatus::Work;
+    }
+    let reset = quota.iter().filter_map(|q| q.reset.as_deref()).min();
+    AccountStatus::Limit {
+        message: format!("Every quota is used up until {}", reset.unwrap_or("its reset")),
+    }
 }
 
 async fn probe_account(
@@ -185,7 +242,7 @@ async fn probe_account(
         PassthroughBody::Stream(_) => Default::default(),
     };
     let error = ProviderError::parse(Format::Gemini, Some(resp.status), bytes);
-    let message = format!("HTTP {}: {}", resp.status, error.message.trim());
+    let message = error_message(resp.status, &error);
     if resp.status == 429 {
         if has_quota(models, quota, &model) {
             return AccountStatus::Work;
@@ -193,5 +250,28 @@ async fn probe_account(
         AccountStatus::Limit { message }
     } else {
         AccountStatus::Error { message }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_links_are_found_in_error_details() {
+        let body = br#"{"error":{"code":403,"message":"Verify your account to continue.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"https://accounts.google.com/signin/continue?x=1"}}]}}"#;
+        assert_eq!(account_link(body).as_deref(), Some("https://accounts.google.com/signin/continue?x=1"));
+        assert_eq!(account_link(br#"{"error":{"code":403}}"#), None);
+        let ban = br#"{"error":{"code":403,"message":"Banned.","details":[{"reason":"TOS_VIOLATION","metadata":{"appeal_url":"https://support.google.com/x"}}]}}"#;
+        assert_eq!(account_error(ban).as_deref(), Some("HTTP 403: Banned.\nhttps://support.google.com/x"));
+        assert_eq!(account_error(br#"{"error":{"code":403,"message":"Model denied"}}"#), None);
+    }
+
+    #[test]
+    fn limit_only_when_every_quota_is_used_up() {
+        let quota = |family: &str, remaining: f64| Quota { family: family.into(), remaining, reset: Some("2026-12-07T00:00:00Z".into()) };
+        assert_eq!(quota_status(&[quota("gemini", 0.0), quota("claude", 0.4)]), AccountStatus::Work);
+        assert!(matches!(quota_status(&[quota("gemini", 0.0), quota("claude", 0.0)]), AccountStatus::Limit { .. }));
+        assert_eq!(quota_status(&[]), AccountStatus::Work);
     }
 }

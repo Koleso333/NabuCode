@@ -21,6 +21,7 @@ ncore-grokacc.workspace = true
 ncore-workbuddyacc.workspace = true
 ncore-deepaiacc.workspace = true
 ncore-agentrouter-bp.workspace = true
+ncore-aistudio.workspace = true
 ncore-tokio.workspace = true
 base64 = "0.23.1"
 serde.workspace = true

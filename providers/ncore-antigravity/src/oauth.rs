@@ -10,9 +10,9 @@ use sha2::{Digest, Sha256};
 
 use crate::account::{Account, composite_token};
 use crate::consts::{
-    DEFAULT_PROJECT_ID, ENDPOINT_DAILY, ENDPOINT_PROD, OAUTH_AUTH_URL, OAUTH_CLIENT_ID,
+    DEFAULT_PROJECT_ID, ENDPOINT_PROD, OAUTH_AUTH_URL, OAUTH_CLIENT_ID,
     OAUTH_CLIENT_SECRET, OAUTH_SCOPES, OAUTH_TOKEN_URL, OAUTH_USERINFO_URL, client_headers,
-    client_metadata,
+    client_metadata, user_agent,
 };
 use crate::request::hex;
 
@@ -78,10 +78,11 @@ fn post_form(url: &str, pairs: &[(&str, &str)]) -> HttpRequest {
     HttpRequest {
         method: "POST".into(),
         url: url.into(),
-        headers: vec![(
-            "content-type".into(),
-            "application/x-www-form-urlencoded".into(),
-        )],
+        headers: vec![
+            ("content-type".into(), "application/x-www-form-urlencoded".into()),
+            ("accept".into(), "application/json".into()),
+            ("user-agent".into(), user_agent()),
+        ],
         body: form(pairs),
     }
 }
@@ -231,23 +232,11 @@ pub async fn discover_project(
     token: &str,
     project: Option<&str>,
 ) -> Result<String, Error> {
-    let mut metadata = client_metadata();
-    if let Some(p) = project {
-        metadata["duetProject"] = json!(p);
-    }
-    let mut loaded = None;
-    for ep in [ENDPOINT_PROD, ENDPOINT_DAILY] {
-        let req = post_json(
-            format!("{ep}/v1internal:loadCodeAssist"),
-            token,
-            &json!({"metadata": metadata, "mode": 1}),
-        );
-        let Ok((status, body)) = sender.call(req).await else {
-            continue;
-        };
-        let Ok(v) = json_of(status, &body, "loadCodeAssist") else {
-            continue;
-        };
+    let metadata = client_metadata();
+    let req = post_json(format!("{ENDPOINT_PROD}/v1internal:loadCodeAssist"), token, &json!({"metadata": metadata}));
+    if let Ok((status, body)) = sender.call(req).await
+        && let Ok(v) = json_of(status, &body, "loadCodeAssist")
+    {
         match &v["cloudaicompanionProject"] {
             Value::String(p) => return Ok(p.clone()),
             Value::Object(o) if o.get("id").and_then(Value::as_str).is_some() => {
@@ -255,10 +244,6 @@ pub async fn discover_project(
             }
             _ => {}
         }
-        loaded = Some(v);
-        break;
-    }
-    if let Some(v) = loaded {
         let tiers = v["allowedTiers"].as_array().cloned().unwrap_or_default();
         let tier = tiers
             .iter()
@@ -283,23 +268,17 @@ async fn onboard(
     project: Option<&str>,
 ) -> Option<String> {
     let body = json!({"tierId": tier, "metadata": metadata});
-    for ep in [ENDPOINT_DAILY, ENDPOINT_PROD] {
-        for attempt in 0..10 {
-            let req = post_json(format!("{ep}/v1internal:onboardUser"), token, &body);
-            let Ok((status, raw)) = sender.call(req).await else {
-                break;
-            };
-            let Ok(v) = json_of(status, &raw, "onboardUser") else {
-                break;
-            };
-            // `done` is final; an empty project there means none will be assigned.
-            if v["done"].as_bool() == Some(true) {
-                let id = v["response"]["cloudaicompanionProject"]["id"].as_str();
-                return id.or(project).map(str::to_owned);
-            }
-            if attempt < 9 {
-                clock.sleep(Duration::from_secs(5)).await;
-            }
+    for attempt in 0..10 {
+        let req = post_json(format!("{ENDPOINT_PROD}/v1internal:onboardUser"), token, &body);
+        let (status, raw) = sender.call(req).await.ok()?;
+        let v = json_of(status, &raw, "onboardUser").ok()?;
+        // `done` is final; an empty project there means none will be assigned.
+        if v["done"].as_bool() == Some(true) {
+            let id = v["response"]["cloudaicompanionProject"]["id"].as_str();
+            return id.or(project).map(str::to_owned);
+        }
+        if attempt < 9 {
+            clock.sleep(Duration::from_secs(5)).await;
         }
     }
     None

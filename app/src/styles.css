@@ -101,6 +101,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .popover-head { display: flex; align-items: center; gap: 8px; padding: 8px 8px 0 12px; color: var(--strong); font-weight: 500; }
 .popover-head .truncate { flex: 1; min-width: 0; }
 .popover-body { padding: 6px 12px 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.status-link { display: flex; align-items: center; gap: 4px; margin-top: 6px; white-space: nowrap; }
+.status-link a { flex: 1; min-width: 0; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 .context-menu-separator { height: 1px; margin: 5px 0; background: var(--outline); }
 
 .workspace { position: absolute; top: 35px; bottom: 0; right: 0; overflow: hidden; background: var(--workspace); border-radius: 0;
@@ -279,6 +281,8 @@ div:has(> .dialog-backdrop) ~ div > .dialog-backdrop { background: transparent; 
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .dialog-head .icon-button { margin: -2px -6px 0 0; }
+.verification-qr { display: grid; place-items: center; min-height: 220px; margin-top: 12px; color: var(--muted); font-size: 13px; }
+.verification-qr img { width: 220px; border-radius: 6px; }
 .update-meter { margin: 14px 0 6px; }
 .update-meter .meter-fill { background: var(--strong); }
 .update-notes { margin: 8px 0 14px; padding-left: 18px; color: var(--text); font-size: 14px; line-height: 20px; }
@@ -432,7 +436,7 @@ div:has(> .dialog-backdrop) ~ div > .dialog-backdrop { background: transparent; 
 .account-row .icon-button { height: 26px; color: var(--muted); }
 .account-status { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; }
 .account-status.work { color: var(--success); }
-.account-status.limit { color: var(--warning); }
+.account-status.limit, .account-status.verification { color: var(--warning); }
 .account-status.error { color: var(--critical); }
 .account-status.with-message { text-decoration: underline dotted; text-underline-offset: 4px; cursor: pointer; }
 .settings-row.empty-row { justify-content: center; color: var(--muted); font-size: 13px; }

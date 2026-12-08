@@ -5,6 +5,7 @@ mod stream;
 
 use bytes::Bytes;
 pub use credentials::{CredentialStore, Credentials, MemoryStore};
+pub use protocol::is_concurrent_limit;
 use futures_util::{StreamExt, stream as streams};
 use ncore::rt::{BoxFuture, Clock, Spawner, boxed, header};
 use ncore::{
@@ -17,6 +18,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use stream::{Closing, Lease, Session, Slot, ToolWatch};
+
+const BUSY_WAITS: [u64; 5] = [2, 4, 8, 15, 30];
 
 pub const SESSION_HEADER: &str = "x-nabu-claudeaccchat-session";
 
@@ -278,6 +281,43 @@ impl ClaudeAccChat {
         }
         closing.commit();
         Ok(())
+    }
+
+    /// Waits out claude.ai's concurrent-generation limit; retries only while nothing was generated.
+    async fn open_completion(
+        &self,
+        credentials: &Credentials,
+        path: &str,
+        payload: &mut Value,
+    ) -> Result<HttpResponse, Error> {
+        let mut waits = BUSY_WAITS.iter();
+        loop {
+            let result =
+                protocol::checked_generation(self.net.as_ref(), request(credentials, "POST", path, Some(payload.clone())))
+                    .await;
+            let result = match result {
+                Ok(response) => Ok(stream::first_event(response).await),
+                Err(e) => Err(e),
+            };
+            let busy = match &result {
+                Ok((_, first)) => first.as_ref().is_some_and(|event| {
+                    event["type"] == "error"
+                        && protocol::is_concurrent_limit(protocol::generation_error(None, event).to_string().as_bytes())
+                }),
+                Err(Error::Provider(e)) => protocol::is_concurrent_limit(&e.raw),
+                Err(_) => false,
+            };
+            let result = result.map(|(response, _)| response);
+            if !busy {
+                return result;
+            }
+            let (Some(clock), Some(wait)) = (&self.clock, waits.next()) else {
+                return result;
+            };
+            drop(result);
+            clock.sleep(Duration::from_secs(*wait)).await;
+            payload["turn_message_uuids"] = json!({"human_message_uuid":uuid::Uuid::new_v4().to_string(),"assistant_message_uuid":uuid::Uuid::new_v4().to_string()});
+        }
     }
 
     async fn send(&self, ctx: &RequestCtx, req: HttpRequest) -> Result<HttpResponse, Error> {
@@ -589,11 +629,11 @@ impl ClaudeAccChat {
                 "/api/organizations/{}/chat_conversations/{conversation}/completion2",
                 credentials.organization
             );
-            let response = protocol::checked_generation(
-                self.net.as_ref(),
-                request(&credentials, "POST", &path, Some(payload)),
-            )
-            .await?;
+            let response = self.open_completion(&credentials, &path, &mut payload).await?;
+            let assistant = payload["turn_message_uuids"]["assistant_message_uuid"]
+                .as_str()
+                .unwrap()
+                .to_owned();
             if !response
                 .header("content-type")
                 .is_some_and(|s| s.starts_with("text/event-stream"))

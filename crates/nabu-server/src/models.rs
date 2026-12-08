@@ -19,6 +19,7 @@ pub struct Models {
     chatgpt: Arc<ChatGptAccounts>,
     zcode: Arc<crate::zcode::ZCodeAccounts>,
     grok: Arc<crate::grok::GrokAccounts>,
+    aistudio: Arc<crate::aistudio::Accounts>,
     workbuddy: Arc<crate::workbuddy::WorkBuddyAccounts>,
     deepai: Arc<crate::deepai::DeepAIAccounts>,
     agentrouter: Arc<crate::api_keys::ApiKeyAccounts>,
@@ -51,6 +52,7 @@ impl Models {
         workbuddy: Arc<crate::workbuddy::WorkBuddyAccounts>,
         deepai: Arc<crate::deepai::DeepAIAccounts>,
         grok: Arc<crate::grok::GrokAccounts>,
+        aistudio: Arc<crate::aistudio::Accounts>,
         agentrouter: Arc<crate::api_keys::ApiKeyAccounts>,
         coarena: Arc<crate::api_keys::ApiKeyAccounts>,
         clauden: Arc<crate::api_keys::ApiKeyAccounts>,
@@ -69,6 +71,7 @@ impl Models {
             workbuddy,
             deepai,
             grok,
+            aistudio,
             agentrouter,
             coarena,
             clauden,
@@ -104,6 +107,7 @@ impl Models {
             "chatgpt-account" => self.chatgpt.route(session, model, request),
             "zcode-account" => self.zcode.route(session, model, request),
             "grok-account" => self.grok.route(session, model),
+            crate::aistudio::ID => self.aistudio.route(model),
             "workbuddy-account" => self.workbuddy.route(session, model, request),
             "deepai-account" => self.deepai.route(session, model, request),
             "agentrouter" => self.agentrouter.route(session, model, request),
@@ -134,12 +138,14 @@ impl Models {
             self.workbuddy.provider(),
             self.deepai.provider(),
             self.grok.provider(),
+            self.aistudio.provider(),
             self.antigravity.provider(),
             self.agentrouter.provider(),
             self.coarena.provider(),
             self.clauden.provider(),
             self.gemini.provider(),
             self.nvidia_build.provider(),
+            Some(crate::sessions::test_model::provider()),
         ]
         .into_iter()
         .flatten()
@@ -188,6 +194,7 @@ impl Models {
             "agentrouter" => return self.agentrouter.limited(account, error),
             "gemini" => return self.gemini.gemini_refused(account, &model.model_id, error),
             "claudeaccchat" => return self.claudeaccchat.handle_error(account, error),
+            crate::aistudio::ID => return self.aistudio.limited(account, &model.model_id, error),
             _ if error.kind != ErrorKind::RateLimited => return false,
             "claude-account" => self.claude.limited(account, message),
             "chatgpt-account" => self.chatgpt.limited(account, message),
@@ -319,7 +326,8 @@ fn rank(model: &Model) -> (u8, bool, u8, std::cmp::Reverse<Vec<u32>>, u8) {
         .take_while(|w| w.chars().all(|c| c.is_ascii_digit() || c == '.'))
         .flat_map(|v| v.split('.').filter_map(|n| n.parse().ok()))
         .collect();
-    let gemini_tier = ["pro", "flash"].iter().position(|t| has(t)).unwrap_or(2) as u8;
+    let gemini_lines = ["pro", "carbon", "neon", "hydrogen", "flash"];
+    let gemini_tier = gemini_lines.iter().position(|t| has(t)).unwrap_or(gemini_lines.len()) as u8;
     let tier = match model.family.as_str() {
         "claude" => claude_tier,
         "gpt" => u8::from(model_line(model) != "astra"),

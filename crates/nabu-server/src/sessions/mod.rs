@@ -28,6 +28,7 @@ pub use interrupt::Interrupt;
 use store::{Doc, Store};
 pub use marks::commands;
 pub use subagent::Spawner;
+pub(crate) use run::test_model;
 
 #[derive(Default)]
 struct State {

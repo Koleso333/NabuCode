@@ -57,6 +57,7 @@ export type AccountStatus =
   | { state: "checking" }
   | { state: "work" }
   | { state: "limit"; message: string }
+  | { state: "verification" }
   | { state: "error"; message: string }
 
 export type Quota = { family: string; remaining: number; reset: string | null }
@@ -328,7 +329,11 @@ export type Requests = {
   providerRemove: { params: { provider: string; email: string; id?: string }; result: Done }
   providerSetAccountEnabled: { params: { provider: string; email: string; id?: string; enabled: boolean }; result: Done }
   providerRemoveAll: { params: { provider: string }; result: Done }
+  /** The account's verification QR (base64 PNG, empty until shown); starts the verification when it is not running. */
+  providerVerification: { params: { provider: string; email: string }; result: { qr: string } }
   providerCheckAll: { params: { provider: string }; result: Done }
+  providerPreferFree: { params: { provider: string }; result: boolean }
+  setProviderPreferFree: { params: { provider: string; enabled: boolean }; result: Done }
   hiddenModels: { params: undefined; result: ModelKey[] }
   setModelsHidden: { params: { models: ModelKey[]; hidden: boolean }; result: Done }
   customProvider: { params: { id: string }; result: CustomProvider }
@@ -343,6 +348,8 @@ export type Requests = {
   antigravityRefresh: { params: undefined; result: Done }
   antigravityCheckAll: { params: undefined; result: Done }
   antigravityQuota: { params: undefined; result: Quota[] }
+  antigravityPreferFree: { params: undefined; result: boolean }
+  setAntigravityPreferFree: { params: { enabled: boolean }; result: Done }
   claudeAccounts: { params: undefined; result: Account[] }
   claudeQuota: { params: undefined; result: Quota[] }
   claudeLogin: { params: undefined; result: { url: string } }
@@ -484,6 +491,7 @@ export type NabuEvent =
   | { type: "providersChanged" }
   | { type: "providerUpdated"; provider: string }
   | { type: "providerLoginFailed"; provider: string; message: string }
+  | { type: "providerVerification"; provider: string; email: string; qr: string }
   | { type: "agentRouterAccounts"; accounts: Account[] }
   | { type: "coArenaAccounts"; accounts: Account[] }
   | { type: "claudenAccounts"; accounts: Account[] }

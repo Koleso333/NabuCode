@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Server, api_keys::ApiKeyAccounts, failed};
 
 /// Built-in providers in the order they are offered.
-pub(crate) const BUILTIN: [(&str, &str, ProviderAuth); 13] = [
+pub(crate) const BUILTIN: [(&str, &str, ProviderAuth); 14] = [
     ("claude-account", "Claude", ProviderAuth::Account),
     ("claudeaccchat", "Claude Chat", ProviderAuth::Account),
     ("chatgpt-account", "ChatGPT", ProviderAuth::Account),
@@ -21,6 +21,7 @@ pub(crate) const BUILTIN: [(&str, &str, ProviderAuth); 13] = [
     ("workbuddy-account", "WorkBuddy Account", ProviderAuth::Account),
     ("deepai-account", "DeepAI Account", ProviderAuth::Account),
     ("antigravity", "Antigravity", ProviderAuth::Account),
+    ("aistudio", "AI Studio", ProviderAuth::Account),
     ("agentrouter", "Agent Router", ProviderAuth::Key),
     ("coarena", "CoArena", ProviderAuth::Key),
     ("clauden", "Clauden", ProviderAuth::Key),
@@ -36,6 +37,7 @@ pub(crate) enum Handle {
     ChatGpt(Arc<crate::chatgpt::ChatGptAccounts>),
     ZCode(Arc<crate::zcode::ZCodeAccounts>),
     Grok(Arc<crate::grok::GrokAccounts>),
+    AiStudio(Arc<crate::aistudio::Accounts>),
     WorkBuddy(Arc<crate::workbuddy::WorkBuddyAccounts>),
     DeepAi(Arc<crate::deepai::DeepAIAccounts>),
     CoArena(Arc<ApiKeyAccounts>),
@@ -51,6 +53,7 @@ impl Handle {
             Self::ChatGpt(p) => p.list(),
             Self::ZCode(p) => p.list(),
             Self::Grok(p) => p.list(),
+            Self::AiStudio(p) => p.list(),
             Self::WorkBuddy(p) => p.list(),
             Self::DeepAi(p) => p.list(),
             Self::CoArena(p) | Self::Keys(p) => p.list(),
@@ -66,6 +69,7 @@ impl Handle {
             // Their windows reset on a fixed schedule, used or not
             Self::ZCode(p) => shares(p.quota(), true),
             Self::Grok(p) => shares(p.quota(), true),
+            Self::AiStudio(_) => Vec::new(),
             Self::WorkBuddy(p) => credits(p.credits()),
             Self::DeepAi(p) => credits(p.credits()),
             Self::CoArena(p) => {
@@ -95,6 +99,7 @@ impl Handle {
             Self::ChatGpt(p) => p.login().await,
             Self::ZCode(p) => p.login(language.unwrap_or_default(), timezone.unwrap_or_default()).await,
             Self::Grok(p) => p.login().await,
+            Self::AiStudio(p) => p.login().await,
             Self::WorkBuddy(p) => p.login().await,
             Self::DeepAi(p) => p.login().await,
             Self::CoArena(_) | Self::Keys(_) => Err("This provider takes API keys, not a sign-in".into()),
@@ -112,6 +117,7 @@ impl Handle {
             (Self::ChatGpt(p), None) => p.remove_all(),
             (Self::ZCode(p), _) => p.remove(email),
             (Self::Grok(p), _) => p.remove(email),
+            (Self::AiStudio(p), _) => p.remove(email),
             (Self::WorkBuddy(p), _) => p.remove(email),
             (Self::DeepAi(p), _) => return p.remove(email, id),
             (Self::ClaudeAccChat(p), _) => return p.remove(email, id),
@@ -127,6 +133,7 @@ impl Handle {
             Self::Claude(p) => p.set_enabled(email, enabled),
             Self::ChatGpt(p) => p.set_enabled(email, enabled),
             Self::Grok(p) => p.set_enabled(email, enabled),
+            Self::AiStudio(p) => p.set_enabled(email, enabled),
             Self::WorkBuddy(p) => p.set_enabled(email, enabled),
             Self::ZCode(p) => p.set_enabled(email, enabled),
             Self::DeepAi(p) => p.set_enabled(email, id, enabled),
@@ -138,12 +145,14 @@ impl Handle {
     /// Checks every account, as on startup.
     pub(crate) async fn check_all(&self) {
         match self {
-            Self::Antigravity(p) => p.check_all(true).await,
+            // No probe: a request from every account at once looks nothing like a real client.
+            Self::Antigravity(p) => p.check_all().await,
             Self::Claude(p) => p.check_all().await,
             Self::ClaudeAccChat(p) => p.check_all().await,
             Self::ChatGpt(p) => p.check_all().await,
             Self::ZCode(p) => p.check_all().await,
             Self::Grok(p) => p.check_all().await,
+            Self::AiStudio(p) => p.check_all().await,
             Self::WorkBuddy(p) => p.check_all().await,
             Self::DeepAi(p) => p.check_all().await,
             Self::CoArena(p) | Self::Keys(p) => p.check_all().await,
@@ -153,12 +162,13 @@ impl Handle {
     /// The check every few minutes: mostly the accounts that hit a limit.
     pub(crate) async fn check_periodic(&self) {
         match self {
-            Self::Antigravity(_) => {}
+            Self::Antigravity(p) => p.check_limited().await,
             Self::Claude(p) => p.check_limited().await,
             Self::ClaudeAccChat(p) => p.check_periodic().await,
             Self::ChatGpt(p) => p.check_periodic().await,
             Self::ZCode(p) => p.check_limited().await,
             Self::Grok(p) => p.check_all().await,
+            Self::AiStudio(p) => p.check_periodic().await,
             Self::WorkBuddy(p) => p.check_all().await,
             Self::DeepAi(p) => p.check_limited().await,
             Self::CoArena(p) => p.refresh_coarena().await,
@@ -318,6 +328,7 @@ impl Server {
             "chatgpt-account" => Handle::ChatGpt(self.chatgpt.clone()),
             "zcode-account" => Handle::ZCode(self.zcode.clone()),
             "grok-account" => Handle::Grok(self.grok.clone()),
+            "aistudio" => Handle::AiStudio(self.aistudio.clone()),
             "workbuddy-account" => Handle::WorkBuddy(self.workbuddy.clone()),
             "deepai-account" => Handle::DeepAi(self.deepai.clone()),
             "coarena" => Handle::CoArena(self.coarena.clone()),
@@ -331,6 +342,25 @@ impl Server {
 
     fn known(&self, provider: &str) -> Result<Handle, ProtocolError> {
         self.handle_of(provider).ok_or_else(|| failed(format!("Unknown provider: {provider}")))
+    }
+
+    pub(crate) fn prefer_free(&self, provider: &str) -> Result<bool, ProtocolError> {
+        match self.known(provider)? {
+            Handle::Antigravity(p) => Ok(p.prefer_free()),
+            Handle::ChatGpt(p) => Ok(p.prefer_free()),
+            Handle::AiStudio(p) => Ok(p.prefer_free()),
+            _ => Err(failed(format!("{provider} has no Free priority"))),
+        }
+    }
+
+    pub(crate) fn set_prefer_free(&self, provider: &str, enabled: bool) -> Result<(), ProtocolError> {
+        let saved = match self.known(provider)? {
+            Handle::Antigravity(p) => p.set_prefer_free(enabled),
+            Handle::ChatGpt(p) => p.set_prefer_free(enabled),
+            Handle::AiStudio(p) => p.set_prefer_free(enabled),
+            _ => return Err(failed(format!("{provider} has no Free priority"))),
+        };
+        saved.map_err(|error| failed(error.to_string()))
     }
 
     pub(crate) fn registry(&self) -> Registry {
