@@ -1,11 +1,11 @@
 {
-    "version":  "0.1.4-nightly.261205",
-    "notes":  "- New provider: Claude account signed in with browser cookies, works with any subscription (marked Unstable)\n- Custom providers reworked: Automatic, Standard and Advanced setup, automatic protocol and model detection, several API keys with rotation, custom HTTP headers\n- New Proxy settings: automatic detection or a manual address and port\n- Accounts can be turned off without removing them; search in account and key lists\n- Context compaction shows its progress, can be stopped, and leaves a \"Compacted X from Y tokens\" mark in the chat\n- Models are available right after launch, before providers finish checking\n- Message field: long text pastes much faster, the field follows the caret, the / and @ list stays next to the typed line\n- Sharper text on dark backgrounds\n- Fixes for chat scrolling and empty replies from some models",
-    "pub_date":  "2026-12-04T21:52:49Z",
+    "version":  "0.1.4-nightly.261208",
+    "notes":  "- New provider: Google AI Studio — sign in through a Chrome window, per-account limits and a verification (QR) status\n- Antigravity: Gemini 4 Neon, Carbon and Hydrogen models, one model with an effort choice instead of per-level copies, trial Pro plans shown as Pro | Trial\n- Antigravity accounts show Limit when every quota is used up, and errors carry the appeal or verification link\n- Prefer Free switch for Antigravity, ChatGPT and AI Studio\n- Faster startup: accounts are no longer re-checked one by one at launch\n- Claude account: waits out the concurrent-generation limit instead of failing, keeps complete answers when a limit is reached\n- Fixes for Claude account replies that failed on unclosed text blocks",
+    "pub_date":  "2026-12-08T05:04:24Z",
     "platforms":  {
                       "windows-x86_64":  {
-                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVG1BM0lhZVFnb2syTmZYemI4cEFtL0wwQ1kwbHkxRWRrSDBmdUdpRWtYcHRyRFVKVHFDMUp4aVdUVGhzdzh3L0VybDN6ZS9ZQlpZcmsyVnRrSTdudUc1UTd5YVU2a0FJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NDIwODQ0CWZpbGU6bmFidWNvZGUtaW5zdGFsbGVyLmV4ZQl2ZXJzaW9uOjAuMS40LW5pZ2h0bHkuMjYxMjA1Ck1tcnlnSXJudmo4bUhleEx1dm1pK2ZtS0ZGc3pGSTMwdDBSTzh5WmVhcFVwWmM2cHp3ckIvY1c1Wjl1aUE1TzhhSnN3L0ZuUVJlaHVHV1JteUdHVENBPT0K",
-                                             "url":  "https://github.com/Koleso333/NabuCode/releases/download/v0.1.4-nightly.261205/nabucode-installer.exe"
+                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVG1BM0lhZVFnb3BuMEhWYndHM2x0V3h4Yk1oN0pXZlRYWFc3cTdNRDIvVHI3UjNKVGtlSWZDcWNTSjNyZVhUNUVwa2Z1Z3dJVVoxMU44K1E0aFRKVk1VRVB6UytpSEFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzA1ODk4CWZpbGU6bmFidWNvZGUtaW5zdGFsbGVyLmV4ZQl2ZXJzaW9uOjAuMS40LW5pZ2h0bHkuMjYxMjA4ClNOUGJzNVJ2aUg4NmZScm9Ga0xIeUpEM091TVNpQlZaNFBoWnM1RzR3RjJMTytrM2hOZlljK2ZvT3ZVNjlZM3VaeXcxajcraEFobSt2ellJV3haVURRPT0K",
+                                             "url":  "https://github.com/Koleso333/NabuCode/releases/download/v0.1.4-nightly.261208/nabucode-installer.exe"
                                          }
                   }
 }
