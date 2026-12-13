@@ -347,7 +347,7 @@ fn combined_quota_affinity_failover_and_expired_limits() {
     };
     let route = |chat: &str| {
         accounts
-            .route(chat, &model, &mut ir::Request::default())
+            .route(chat, &model, &mut ir::Request::default(), 0)
             .map(|r| r.account.unwrap())
     };
     assert_eq!(route("existing").unwrap(), a);
@@ -865,7 +865,7 @@ async fn refresh_keeps_models_quota_and_routes_until_replacement_is_ready() {
     };
     assert!(
         accounts
-            .route("during-refresh", &model, &mut ir::Request::default())
+            .route("during-refresh", &model, &mut ir::Request::default(), 0)
             .is_ok()
     );
     mock.resume.notify_one();
@@ -1426,4 +1426,49 @@ fn model_week_comes_named_from_usage_and_codename_windows_are_dropped() {
     quota.push(nabu_protocol::Quota { family: "7d_oi".into(), remaining: 0.5, reset: None });
     drop_missing_scoped(&mut quota, &from_usage);
     assert_eq!(quota.iter().map(|q| q.family.as_str()).collect::<Vec<_>>(), ["5h"]);
+}
+
+#[test]
+fn free_context_limit_moves_big_chats_to_paid_accounts() {
+    let root = std::env::temp_dir().join(format!("nabu-chat-free-{}", crate::accounts_file::new_key()));
+    let (events, _) = broadcast::channel(16);
+    let accounts = Accounts::load(&root, Arc::new(Mock::default()), events);
+    let free = add_fixture(&accounts, "free", Some(0.9));
+    let paid = add_fixture(&accounts, "paid", Some(0.1));
+    for entry in accounts.entries.lock().unwrap().iter_mut() {
+        entry.models[0].id = "claude-sonnet-x".into();
+        entry.tier = Some(if entry.key == free { "free" } else { "pro" });
+    }
+    let model = ModelRef { provider_id: ID.into(), model_id: "claude-sonnet-x".into(), variant: None, fast: false };
+    let route = |chat: &str, size: u64| accounts.route(chat, &model, &mut ir::Request::default(), size).unwrap().account.unwrap();
+
+    // Free first without a limit: Free at any size
+    accounts.set_prefer_free(true).unwrap();
+    assert_eq!(route("a", 400_000), free);
+    assert_eq!(accounts.context("a", "claude-sonnet-x"), Some(200_000));
+
+    // Free first with the limit: Free until the chat outgrows 150k
+    accounts.set_free_limit(true).unwrap();
+    assert_eq!(route("b", 100_000), free);
+    assert!(!accounts.outranked("b", "claude-sonnet-x", 100_000, &free));
+    assert!(accounts.outranked("b", "claude-sonnet-x", 150_000, &free));
+    assert_eq!(route("b", 150_000), paid);
+    assert_eq!(accounts.context("b", "claude-sonnet-x"), Some(200_000));
+
+    // No Free priority: the window follows the account the chat sits on
+    accounts.set_prefer_free(false).unwrap();
+    assert_eq!(route("c", 0), free);
+    assert_eq!(accounts.context("c", "claude-sonnet-x"), Some(150_000));
+    assert_eq!(route("d", 0), free);
+    assert!(!accounts.outranked("d", "claude-sonnet-x", 180_000, &free));
+}
+
+#[test]
+fn account_tier_comes_from_organization_capabilities() {
+    let tier = |caps: serde_json::Value| tier_of(&json!({"organization":{"capabilities":caps}}));
+    assert_eq!(tier(json!(["chat"])), Some("free"));
+    assert_eq!(tier(json!(["chat", "claude_pro"])), Some("pro"));
+    assert_eq!(tier(json!(["chat", "claude_max"])), Some("max"));
+    assert_eq!(tier(json!(["chat", "raven"])), Some("team"));
+    assert_eq!(tier_of(&json!({"organization":{}})), None);
 }

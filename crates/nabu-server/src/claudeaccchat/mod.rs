@@ -2,7 +2,11 @@ mod cookies;
 #[cfg(test)]
 mod tests;
 
-use crate::{accounts_file::AccountsFile, models::Route};
+use crate::{
+    accounts_file::AccountsFile,
+    api_keys::{read_switch, write_switch},
+    models::Route,
+};
 use cookies::{CookieTransport, StoredCookie};
 use nabu_protocol::{Account, AccountStatus, Event, Model, ModelRef, Provider};
 use ncore::core::{ErrorKind, ProviderError};
@@ -12,7 +16,8 @@ use ncore_claudeaccchat::{ClaudeAccChat, Config, CredentialStore, Credentials};
 use ncore_tokio::{TokioClock, TokioSpawner};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
@@ -65,7 +70,36 @@ struct Entry {
     status: AccountStatus,
     checking: bool,
     models: Vec<Model>,
+    tier: Option<&'static str>,
     watch: Watch,
+}
+
+impl Entry {
+    fn is_free(&self) -> bool {
+        self.tier == Some("free")
+    }
+}
+
+struct Switch {
+    path: PathBuf,
+    on: AtomicBool,
+}
+
+impl Switch {
+    fn load(path: PathBuf) -> Self {
+        let on = AtomicBool::new(read_switch(&path));
+        Self { path, on }
+    }
+
+    fn get(&self) -> bool {
+        self.on.load(Ordering::Relaxed)
+    }
+
+    fn set(&self, enabled: bool) -> std::io::Result<()> {
+        write_switch(&self.path, enabled)?;
+        self.on.store(enabled, Ordering::Relaxed);
+        Ok(())
+    }
 }
 
 /// When the account's quota was last seen, probed and used by the person; drives auto-probing.
@@ -108,6 +142,8 @@ pub struct Accounts {
     entries: Mutex<Vec<Entry>>,
     checking: tokio::sync::Mutex<()>,
     sessions: Mutex<std::collections::HashMap<String, String>>,
+    prefer_free: Switch,
+    free_limit: Switch,
 }
 
 impl Accounts {
@@ -138,7 +174,29 @@ impl Accounts {
             entries: Mutex::new(entries),
             checking: tokio::sync::Mutex::new(()),
             sessions: Mutex::default(),
+            prefer_free: Switch::load(dir.join("claudeaccchat-prefer-free.json")),
+            free_limit: Switch::load(dir.join("claudeaccchat-free-limit.json")),
         })
+    }
+
+    pub fn prefer_free(&self) -> bool {
+        self.prefer_free.get()
+    }
+
+    pub fn set_prefer_free(&self, enabled: bool) -> std::io::Result<()> {
+        self.prefer_free.set(enabled)?;
+        self.changed();
+        Ok(())
+    }
+
+    pub fn free_limit(&self) -> bool {
+        self.free_limit.get()
+    }
+
+    pub fn set_free_limit(&self, enabled: bool) -> std::io::Result<()> {
+        self.free_limit.set(enabled)?;
+        self.changed();
+        Ok(())
     }
 
     fn changed(&self) {
@@ -156,7 +214,7 @@ impl Accounts {
             .map(|e| Account {
                 email: e.email.clone(),
                 id: Some(e.key.clone()),
-                tier: None,
+                tier: e.tier.map(str::to_owned),
                 max_credits: None,
                 status: if e.checking {
                     AccountStatus::Checking
@@ -326,8 +384,8 @@ impl Accounts {
             .filter(|s| valid_uuid(s))
             .ok_or("Invalid Claude organization")?
             .to_owned();
-        let models = if organization == saved.organization {
-            catalog(member, &bootstrap)
+        let (models, tier) = if organization == saved.organization {
+            (catalog(member, &bootstrap), tier_of(member))
         } else {
             probe.store.current.lock().unwrap().organization = organization.clone();
             let refreshed = probe.plugin.bootstrap().await.map_err(|e| e.to_string())?;
@@ -335,7 +393,7 @@ impl Accounts {
                 .as_array()
                 .and_then(|m| m.iter().find(|m| m["organization"]["uuid"] == organization))
                 .ok_or("Claude organization disappeared during import")?;
-            catalog(member, &refreshed)
+            (catalog(member, &refreshed), tier_of(member))
         };
         if models.is_empty() {
             return Err("Claude did not return models for this organization".into());
@@ -371,6 +429,7 @@ impl Accounts {
             .try_update(&key, |saved| saved.email = Some(email.clone()))?;
         let mut entry = make_entry(&self.file, self.net.clone(), key.clone(), email, current);
         entry.models = models;
+        entry.tier = tier;
         entry.watch = watch;
         entry.status = AccountStatus::Work;
         let mut entries = self.entries.lock().unwrap();
@@ -523,6 +582,7 @@ impl Accounts {
                         })
                     });
                     entry.models = member.map(|m| catalog(m, &value)).unwrap_or_default();
+                    entry.tier = member.and_then(tier_of);
                     entry.status = if entry.models.is_empty() {
                         AccountStatus::Error {
                             message: "No models available for this Claude organization".into(),
@@ -543,31 +603,83 @@ impl Accounts {
         self.changed();
     }
 
+    fn usable(&self, entry: &Entry, model: &str) -> bool {
+        self.file.enabled(&entry.key)
+            && matches!(current_status(entry), AccountStatus::Work)
+            && entry.models.iter().any(|m| m.id == model)
+    }
+
+    /// The lowered context window of `entry`, if the limit applies to it.
+    fn cap(&self, entry: &Entry, model: &str) -> Option<u64> {
+        (self.free_limit.get() && entry.is_free())
+            .then(|| free_cap(model))
+            .flatten()
+    }
+
+    /// With Free first: a Free account the chat fits, then a paid one, then an outgrown Free.
+    fn rank(&self, entry: &Entry, model: &str, size: u64) -> u8 {
+        if !self.prefer_free.get() {
+            0
+        } else if !entry.is_free() {
+            1
+        } else if self.cap(entry, model).is_none_or(|cap| size < cap) {
+            2
+        } else {
+            0
+        }
+    }
+
+    /// The best-ranked account; among equals the session's own, then the one with the most quota.
+    fn pick<'a>(&self, entries: &'a [Entry], session: &str, model: &str, size: u64) -> Option<&'a Entry> {
+        let previous = self.sessions.lock().unwrap().get(session).cloned();
+        let own = |e: &Entry| previous.as_ref() == Some(&e.key);
+        entries
+            .iter()
+            .filter(|e| self.usable(e, model))
+            .max_by(|a, b| {
+                self.rank(a, model, size)
+                    .cmp(&self.rank(b, model, size))
+                    .then(own(a).cmp(&own(b)))
+                    .then(headroom(a).total_cmp(&headroom(b)))
+            })
+    }
+
+    /// Context window of the session: with Free first the chat can move to any account, otherwise it is the picked one's.
+    pub fn context(&self, session: &str, model: &str) -> Option<u64> {
+        let entries = self.entries.lock().unwrap();
+        let window = |e: &Entry| {
+            let full = e.models.iter().find(|m| m.id == model)?.context;
+            Some(self.cap(e, model).map_or(full, |cap| cap.min(full)))
+        };
+        if self.prefer_free.get() {
+            entries.iter().filter(|e| self.usable(e, model)).filter_map(window).max()
+        } else {
+            self.pick(&entries, session, model, 0).and_then(window)
+        }
+    }
+
+    /// Whether a chat of `size` tokens should leave `account` for a better one.
+    pub fn outranked(&self, session: &str, model: &str, size: u64, account: &str) -> bool {
+        let entries = self.entries.lock().unwrap();
+        let Some(current) = entries.iter().find(|e| e.key == account) else {
+            return false;
+        };
+        self.pick(&entries, session, model, size)
+            .is_some_and(|best| self.rank(best, model, size) > self.rank(current, model, size))
+    }
+
     pub fn route(
         &self,
         session: &str,
         model: &ModelRef,
         request: &mut ir::Request,
+        size: u64,
     ) -> Result<Route, String> {
         let entries = self.entries.lock().unwrap();
-        let usable = |e: &&Entry| {
-            self.file.enabled(&e.key)
-                && matches!(current_status(e), AccountStatus::Work)
-                && e.models.iter().any(|m| m.id == model.model_id)
-        };
-        let mut sessions = self.sessions.lock().unwrap();
-        let previous = sessions
-            .get(session)
-            .and_then(|key| entries.iter().filter(usable).find(|e| &e.key == key));
-        let entry = previous
-            .or_else(|| {
-                entries
-                    .iter()
-                    .filter(usable)
-                    .max_by(|a, b| headroom(a).total_cmp(&headroom(b)))
-            })
+        let entry = self
+            .pick(&entries, session, &model.model_id, size)
             .ok_or("No Claude Chat account with this model has available quota")?;
-        sessions.insert(session.into(), entry.key.clone());
+        self.sessions.lock().unwrap().insert(session.into(), entry.key.clone());
         let known = entry
             .models
             .iter()
@@ -678,7 +790,32 @@ fn make_entry(
         status: AccountStatus::Unchecked,
         checking: false,
         models: Vec::new(),
+        tier: None,
         watch: Watch::default(),
+    }
+}
+
+fn tier_of(member: &Value) -> Option<&'static str> {
+    let capabilities = member["organization"]["capabilities"].as_array()?;
+    let has = |name: &str| capabilities.iter().any(|c| c == name);
+    Some(if has("claude_max") {
+        "max"
+    } else if has("claude_pro") {
+        "pro"
+    } else if has("raven") {
+        "team"
+    } else {
+        "free"
+    })
+}
+
+fn free_cap(model: &str) -> Option<u64> {
+    if model.contains("sonnet") {
+        Some(150_000)
+    } else if model.contains("haiku") {
+        Some(200_000)
+    } else {
+        None
     }
 }
 

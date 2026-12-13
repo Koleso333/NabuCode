@@ -1,9 +1,11 @@
 //! The account's own Chrome (always through the proxy) holding an AI Studio page: botguard proofs,
 //! cookies, sign-in and the verification QR.
 
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use ncore::rt::{BoxFuture, boxed};
@@ -36,6 +38,8 @@ const COLLECT_CANDIDATES: &str = r#"function () {
   return window.__cands.length;
 }"#;
 const VERIFY_BUTTON: &str = r#"(() => { const b = [...document.querySelectorAll("button")].find(b => /verify device/i.test(b.innerText)); const r = b?.getBoundingClientRect(); return r && { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()"#;
+/// The required boxes of the terms page a Google account new to AI Studio lands on; the emails box is left alone.
+const TICK_TERMS: &str = r#"(() => { const boxes = [...document.querySelectorAll("mat-checkbox.tos-option.ng-invalid input")]; boxes.forEach(b => b.click()); return boxes.length; })()"#;
 /// The QR is the smallest square element wider than 120 px inside the reCAPTCHA frame.
 const FIND_QR: &str = r#"(() => {
   const el = [...document.querySelectorAll("img, canvas, svg, div")].filter(e => { const r = e.getBoundingClientRect(); return r.width > 120 && Math.abs(r.width - r.height) < 4; })
@@ -102,6 +106,7 @@ pub(super) async fn cookies(chrome: &Chrome) -> Result<Vec<(String, String)>, St
 pub(super) struct Tab {
     pub chrome: Arc<Chrome>,
     session: String,
+    lease: Option<Lease>,
 }
 
 impl Tab {
@@ -124,7 +129,7 @@ impl Tab {
     async fn attach(chrome: Arc<Chrome>, target: Value) -> Result<Self, String> {
         let attached = chrome.call(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true })).await?;
         let session = attached["sessionId"].as_str().ok_or("the browser gave no page session")?.to_owned();
-        let tab = Self { chrome, session };
+        let tab = Self { chrome, session, lease: None };
         tab.call("Page.enable", json!({})).await?;
         // Headless Chrome names itself in the user agent; the site sees a plain Chrome.
         let version = tab.chrome.call(None, "Browser.getVersion", json!({})).await?;
@@ -172,9 +177,28 @@ impl Tab {
         self.eval("navigator.userAgent").await.map(|v| v.as_str().unwrap_or_default().to_owned())
     }
 
+    /// Saves the page as `<base>.png` and `<base>.html` (its address on the first line) to see why it failed.
+    async fn dump(&self, base: &Path) {
+        let address = self.eval("location.href").await.unwrap_or_default();
+        let html = self.eval("document.documentElement.outerHTML").await.unwrap_or_default();
+        let text = format!("<!-- {} -->\n{}", address.as_str().unwrap_or_default(), html.as_str().unwrap_or_default());
+        let _ = std::fs::write(base.with_extension("html"), text);
+        if let Ok(png) = self.screenshot(json!({ "format": "png" })).await {
+            let _ = std::fs::write(base.with_extension("png"), png);
+        }
+    }
+
     /// Opens a new chat and finds the page's proof service.
     async fn open_chat(&self) -> Result<(), String> {
-        self.go(&format!("{SITE}/prompts/new_chat?model=gemini-3.8-flash")).await?;
+        let chat = format!("{SITE}/prompts/new_chat?model=gemini-3.8-flash");
+        self.go(&chat).await?;
+        if self.on_terms().await? {
+            self.accept_terms().await?;
+            self.go(&chat).await?;
+            if self.on_terms().await? {
+                return Err("AI Studio showed its terms page again after Continue".into());
+            }
+        }
         if !self.wait_for("!!document.querySelector('textarea')", 60).await {
             let at = self.eval("location.href").await.unwrap_or_default();
             return Err(format!("AI Studio page did not open (at {at})"));
@@ -193,6 +217,36 @@ impl Tab {
         if found["result"]["value"].as_u64().unwrap_or(0) == 0 || self.eval(FIND_SERVICE).await? != true {
             return Err("AI Studio page has no proof service".into());
         }
+        Ok(())
+    }
+
+    /// Whether the site opened its terms page in place of the chat.
+    async fn on_terms(&self) -> Result<bool, String> {
+        self.wait_for("!!document.querySelector('textarea') || !!document.querySelector('.continue-button') || !!document.querySelector('.get-started-button')", 60).await;
+        Ok(self.eval("location.pathname").await? == "/onboarding")
+    }
+
+    /// Clicks the first element matching `selector`; whether there was one.
+    async fn press(&self, selector: &str) -> Result<bool, String> {
+        let script = format!("(() => {{ const el = document.querySelector('{selector}'); el?.click(); return !!el; }})()");
+        Ok(self.eval(&script).await? == true)
+    }
+
+    /// Walks the onboarding to its terms page, ticks the required box and continues; the page may stay on its address after it.
+    async fn accept_terms(&self) -> Result<(), String> {
+        // A new account first meets a welcome screen and a question; Skip leads on to the terms.
+        if self.press(".get-started-button").await? {
+            self.wait_for("!!document.querySelector('.skip-button') || !!document.querySelector('mat-checkbox.tos-option')", 20).await;
+        }
+        if self.press(".skip-button").await? {
+            self.wait_for("!!document.querySelector('mat-checkbox.tos-option.ng-invalid')", 20).await;
+        }
+        if self.eval(TICK_TERMS).await? == 0 {
+            return Err("AI Studio shows its terms page without the required box".into());
+        }
+        sleep(Duration::from_secs(1)).await;
+        self.press(".continue-button").await?;
+        self.wait_for("!document.querySelector('mat-checkbox.tos-option')", 15).await;
         Ok(())
     }
 
@@ -229,7 +283,12 @@ impl Tab {
         };
         let pad = 12.0;
         let clip = json!({ "x": left + x - pad, "y": top + y - pad, "width": width + pad * 2.0, "height": width + pad * 2.0, "scale": 2 });
-        let shot = self.call("Page.captureScreenshot", json!({ "format": "png", "clip": clip })).await?;
+        self.screenshot(json!({ "format": "png", "clip": clip })).await
+    }
+
+    /// PNG of the page; `params` of Page.captureScreenshot.
+    pub async fn screenshot(&self, params: Value) -> Result<Vec<u8>, String> {
+        let shot = self.call("Page.captureScreenshot", params).await?;
         base64::engine::general_purpose::STANDARD.decode(shot["data"].as_str().unwrap_or_default()).map_err(|e| e.to_string())
     }
 
@@ -272,6 +331,45 @@ struct Opened {
     tab: Tab,
     user_agent: String,
     timezone: String,
+    users: AtomicUsize,
+    last_use: std::sync::Mutex<Instant>,
+}
+
+impl Opened {
+    fn new(tab: Tab, user_agent: String, timezone: String) -> Self {
+        Self { tab, user_agent, timezone, users: AtomicUsize::new(0), last_use: std::sync::Mutex::new(Instant::now()) }
+    }
+}
+
+/// The browser stays open while a lease of it lives.
+struct Lease(Arc<Opened>);
+
+impl Lease {
+    fn take(open: Arc<Opened>) -> Self {
+        open.users.fetch_add(1, Ordering::SeqCst);
+        Self(open)
+    }
+}
+
+impl Deref for Lease {
+    type Target = Opened;
+
+    fn deref(&self) -> &Opened {
+        &self.0
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        *self.0.last_use.lock().unwrap() = Instant::now();
+        self.0.users.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub(super) enum Usage {
+    Closed,
+    Busy,
+    Idle(Duration),
 }
 
 impl Page {
@@ -283,10 +381,10 @@ impl Page {
         &self.profile
     }
 
-    async fn opened(&self) -> Result<Arc<Opened>, String> {
+    async fn opened(&self) -> Result<Lease, String> {
         let mut slot = self.open.lock().await;
         if let Some(open) = slot.as_ref().filter(|o| !o.tab.chrome.is_closed()) {
-            return Ok(open.clone());
+            return Ok(Lease::take(open.clone()));
         }
         if let Some(old) = slot.take() {
             shut(&old.tab.chrome).await;
@@ -294,14 +392,17 @@ impl Page {
         let chrome = launch(&self.profile, false).await?;
         let started = async {
             let tab = Tab::first(chrome.clone()).await?;
-            tab.open_chat().await?;
+            if let Err(error) = tab.open_chat().await {
+                tab.dump(&self.profile.join("failed-page")).await;
+                return Err(error);
+            }
             let user_agent = tab.user_agent().await?;
             let timezone = tab.eval("Intl.DateTimeFormat().resolvedOptions().timeZone").await?.as_str().unwrap_or("UTC").to_owned();
-            Ok::<_, String>(Opened { tab, user_agent, timezone })
+            Ok::<_, String>(Opened::new(tab, user_agent, timezone))
         }
         .await;
         match started {
-            Ok(open) => Ok(slot.insert(Arc::new(open)).clone()),
+            Ok(open) => Ok(Lease::take(slot.insert(Arc::new(open)).clone())),
             Err(error) => {
                 shut(&chrome).await;
                 Err(error)
@@ -312,6 +413,28 @@ impl Page {
     /// Closes the browser, e.g. before the profile is used elsewhere or removed.
     pub async fn close(&self) {
         if let Some(open) = self.open.lock().await.take() {
+            shut(&open.tab.chrome).await;
+        }
+    }
+
+    /// Whether the browser is open and whether anyone uses it; one that is just being opened counts as busy.
+    pub(super) fn usage(&self) -> Usage {
+        let Ok(slot) = self.open.try_lock() else { return Usage::Busy };
+        match slot.as_ref().filter(|o| !o.tab.chrome.is_closed()) {
+            None => Usage::Closed,
+            Some(open) if open.users.load(Ordering::SeqCst) > 0 => Usage::Busy,
+            Some(open) => Usage::Idle(open.last_use.lock().unwrap().elapsed()),
+        }
+    }
+
+    /// Closes the browser unless it is in use or was used within `quiet`.
+    pub(super) async fn close_idle(&self, quiet: Duration) {
+        let Ok(mut slot) = self.open.try_lock() else { return };
+        let unused = slot.as_ref().is_some_and(|o| o.users.load(Ordering::SeqCst) == 0 && o.last_use.lock().unwrap().elapsed() >= quiet);
+        if !unused {
+            return;
+        }
+        if let Some(open) = slot.take() {
             shut(&open.tab.chrome).await;
         }
     }
@@ -327,7 +450,10 @@ impl Page {
 
     /// A second tab of the same browser for the verification page.
     pub async fn new_tab(&self) -> Result<Tab, String> {
-        Tab::new(self.opened().await?.tab.chrome.clone()).await
+        let lease = self.opened().await?;
+        let mut tab = Tab::new(lease.tab.chrome.clone()).await?;
+        tab.lease = Some(lease);
+        Ok(tab)
     }
 
     async fn proof_once(&self, open: &Opened, hash: &str) -> Result<String, String> {
@@ -346,7 +472,7 @@ impl Browser for Page {
             match self.proof_once(&open, hash).await {
                 Ok(proof) => Ok(proof),
                 Err(_) => {
-                    self.forget(&open).await;
+                    self.forget(&open.0).await;
                     let open = self.opened().await?;
                     self.proof_once(&open, hash).await
                 }

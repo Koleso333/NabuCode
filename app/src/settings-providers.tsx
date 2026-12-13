@@ -246,10 +246,14 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
           onRemove={() => void request("providerRemove", { provider: props.id, email: account.email, id: account.id }).catch(showFailure)} />}
       </For>
     </Section>
-    <Show when={["chatgpt-account", "antigravity", "aistudio"].includes(props.id)}>
+    <Show when={["chatgpt-account", "antigravity", "aistudio", "claudeaccchat"].includes(props.id)}>
       <Section title={text().options}>
         <OptionRow text={text().preferFree} load={() => request("providerPreferFree", { provider: props.id })}
           save={enabled => request("setProviderPreferFree", { provider: props.id, enabled })} />
+        <Show when={props.id === "claudeaccchat"}>
+          <OptionRow text={text().freeContextLimit} load={() => request("claudeChatFreeLimit")}
+            save={enabled => request("setClaudeChatFreeLimit", { enabled })} />
+        </Show>
       </Section>
     </Show>
     <Show when={props.id === "coarena"}>
@@ -306,14 +310,17 @@ function AccountRow(props: {
 function VerificationDialog(props: { provider: string; email: string; onClose: () => void }) {
   const text = () => tr().settings.providers.page.verification;
   const [qr, setQr] = createSignal("");
+  const [error, setError] = createSignal("");
   onCleanup(onServerEvent(event => {
-    if (event.type === "providerVerification" && event.provider === props.provider && event.email === props.email) setQr(event.qr);
+    if (event.type !== "providerVerification" || event.provider !== props.provider || event.email !== props.email) return;
+    setQr(event.qr);
+    setError(event.error ?? "");
   }));
   void request("providerVerification", { provider: props.provider, email: props.email })
     .then(reply => { if (!qr()) setQr(reply.qr); }, showFailure);
   return <Dialog title={text().title} onClose={props.onClose} onCloseButton={props.onClose}>
     <div class="verification-qr">
-      <Show when={qr()} fallback={<span>{text().loading}</span>}><img src={`data:image/png;base64,${qr()}`} alt={text().title} draggable={false} /></Show>
+      <Show when={qr()} fallback={<span>{error() || text().loading}</span>}><img src={`data:image/png;base64,${qr()}`} alt={text().title} draggable={false} /></Show>
     </div>
   </Dialog>;
 }

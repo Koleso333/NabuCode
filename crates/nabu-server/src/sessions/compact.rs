@@ -656,6 +656,9 @@ pub(super) struct BeforeStep {
     sessions: Arc<Sessions>,
     session: String,
     model: ModelRef,
+    account: Option<String>,
+    /// Set when the run stopped for the turn to go on with another account.
+    moving: AtomicBool,
     cancel: CancelToken,
     initial: Option<String>,
     failed: AtomicBool,
@@ -668,6 +671,7 @@ impl BeforeStep {
         sessions: Arc<Sessions>,
         session: String,
         model: ModelRef,
+        account: Option<String>,
         cancel: CancelToken,
     ) -> Self {
         let initial = sessions.checkpoint(&session);
@@ -675,6 +679,8 @@ impl BeforeStep {
             sessions,
             session,
             model,
+            account,
+            moving: AtomicBool::new(false),
             cancel,
             initial,
             failed: AtomicBool::new(false),
@@ -683,12 +689,26 @@ impl BeforeStep {
     }
 }
 
-impl AgentHook for BeforeStep {
-    fn before_step<'a>(
-        &'a self,
-        _step: u32,
-        request: &'a mut ir::Request,
-    ) -> BoxFuture<'a, Result<(), String>> {
+impl BeforeStep {
+    pub(super) fn moving(&self) -> bool {
+        self.moving.load(Ordering::Relaxed)
+    }
+
+    fn check_account(&self, request: &ir::Request) -> Result<(), String> {
+        let outranked = self.account.as_ref().is_some_and(|account| {
+            self.sessions
+                .models
+                .outranked(&self.session, &self.model, estimate(request), account)
+        });
+        if outranked {
+            self.moving.store(true, Ordering::Relaxed);
+            return Err("the turn moves to another account".into());
+        }
+        Ok(())
+    }
+
+    /// Brings the step's history up to date and compacts it when it fills the window.
+    fn fit_context<'a>(&'a self, request: &'a mut ir::Request) -> BoxFuture<'a, Result<(), String>> {
         boxed(async move {
             if self.sessions.deliver_queue(&self.session, None) {
                 self.queue_delivered.store(true, Ordering::Relaxed);
@@ -705,7 +725,7 @@ impl AgentHook for BeforeStep {
             let Some((context, _)) = self
                 .sessions
                 .models
-                .limits(&self.model)
+                .session_limits(&self.session, &self.model)
                 .filter(|(context, _)| *context > 0)
             else {
                 return Ok(());
@@ -753,7 +773,24 @@ impl AgentHook for BeforeStep {
     }
 }
 
-fn estimate(request: &ir::Request) -> u64 {
+impl AgentHook for BeforeStep {
+    fn before_step<'a>(
+        &'a self,
+        step: u32,
+        request: &'a mut ir::Request,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        boxed(async move {
+            self.fit_context(request).await?;
+            // The first step was routed with this very history
+            if step > 1 {
+                self.check_account(request)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+pub(super) fn estimate(request: &ir::Request) -> u64 {
     request.system.iter().map(block_tokens).sum::<u64>()
         + estimate_messages(&request.messages)
         + tool_tokens(&request.tools)

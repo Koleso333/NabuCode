@@ -15,14 +15,14 @@ use ncore::core::ProviderError;
 use ncore::{GenerateOptions, Transport};
 use ncore_aistudio::AiStudio;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio::time::sleep;
 
 use crate::accounts_file::AccountsFile;
 use crate::api_keys::{read_switch, write_switch};
 use crate::models::Route;
-use page::{Page, Tab};
+use page::{Page, Tab, Usage};
 
 pub(crate) const ID: &str = "aistudio";
 const NAME: &str = "AI Studio";
@@ -34,6 +34,13 @@ const SIGN_IN_TIME: Duration = Duration::from_secs(15 * 60);
 const VERIFY_TIME: Duration = Duration::from_secs(15 * 60);
 /// The page renews its QR; it is taken again this often.
 const QR_EVERY: Duration = Duration::from_secs(30);
+/// The QR shows within seconds of the click; past this the page shows something else.
+const QR_WAIT: Duration = Duration::from_secs(60);
+/// A browser nobody used for this long is closed; the next request opens it again.
+const IDLE_CLOSE: Duration = Duration::from_secs(5 * 60);
+/// More open browsers than this lose the longest idle ones.
+const MAX_OPEN: usize = 3;
+const UNLOAD_EVERY: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedAccount {
@@ -279,6 +286,35 @@ impl Accounts {
         self.check(None).await;
     }
 
+    /// Runs for the server's whole life.
+    pub async fn unload_idle(self: Arc<Self>) {
+        loop {
+            sleep(UNLOAD_EVERY).await;
+            self.unload().await;
+        }
+    }
+
+    async fn unload(&self) {
+        let pages: Vec<Arc<Page>> = self.state.lock().unwrap().entries.iter().map(|e| e.page.clone()).collect();
+        let mut open: usize = 0;
+        let mut idle = Vec::new();
+        for page in pages {
+            match page.usage() {
+                Usage::Closed => {}
+                Usage::Busy => open += 1,
+                Usage::Idle(time) => {
+                    open += 1;
+                    idle.push((time, page));
+                }
+            }
+        }
+        idle.sort_by(|a, b| b.0.cmp(&a.0));
+        let excess = open.saturating_sub(MAX_OPEN);
+        for (rank, (_, page)) in idle.into_iter().enumerate() {
+            page.close_idle(if rank < excess { Duration::ZERO } else { IDLE_CLOSE }).await;
+        }
+    }
+
     /// Accounts that wait for a scan or hit the minute limit are asked again.
     pub async fn check_periodic(self: &Arc<Self>) {
         let due: Vec<String> = self
@@ -412,9 +448,11 @@ impl Accounts {
         let Some(entry) = state.entries.iter().find(|e| e.key == key) else { return };
         let (page, plugin, email) = (entry.page.clone(), entry.plugin.clone(), entry.label.clone());
         let (this, key_owned) = (self.clone(), key.to_owned());
+        let shot = self.dir.join(format!("verify-{key}.png"));
         let task = tokio::spawn(async move {
             let shown = |qr: &str| this.show_qr(&key_owned, &email, qr);
-            if let Err(message) = verify(&page, &plugin, &*this.net, shown).await {
+            if let Err(message) = verify(&page, &plugin, &*this.net, &shot, shown).await {
+                let _ = this.events.send(Event::ProviderVerification { provider: ID.into(), email: email.clone(), qr: String::new(), error: Some(message.clone()) });
                 let _ = this.events.send(Event::ProviderLoginFailed { provider: ID.into(), message: format!("{email}: {message}") });
             }
             this.changed(true);
@@ -427,7 +465,7 @@ impl Accounts {
         if let Some(verifying) = self.state.lock().unwrap().verifying.get_mut(key) {
             verifying.qr = qr.to_owned();
         }
-        let _ = self.events.send(Event::ProviderVerification { provider: ID.into(), email: email.to_owned(), qr: qr.to_owned() });
+        let _ = self.events.send(Event::ProviderVerification { provider: ID.into(), email: email.to_owned(), qr: qr.to_owned(), error: None });
     }
 
     fn changed(&self, providers: bool) {
@@ -439,7 +477,11 @@ impl Accounts {
 }
 
 /// Presses "Verify device", sends the QR as it changes and waits for the status to turn verified.
-async fn verify(page: &Page, plugin: &AiStudio, net: &dyn Transport, shown: impl Fn(&str)) -> Result<(), String> {
+/// When it fails, the page as it was is saved to `shot`.
+async fn verify(page: &Page, plugin: &AiStudio, net: &dyn Transport, shot: &Path, shown: impl Fn(&str)) -> Result<(), String> {
+    if plugin.verified(net).await.map_err(|e| e.to_string())? {
+        return Ok(());
+    }
     let tab = page.new_tab().await?;
     let result = async {
         tab.start_verification().await?;
@@ -447,16 +489,23 @@ async fn verify(page: &Page, plugin: &AiStudio, net: &dyn Transport, shown: impl
         let started = tokio::time::Instant::now();
         let mut last_qr = tokio::time::Instant::now() - QR_EVERY;
         let mut sent = String::new();
+        let mut missing = String::new();
         while started.elapsed() < VERIFY_TIME {
-            if last_qr.elapsed() >= QR_EVERY {
+            if sent.is_empty() || last_qr.elapsed() >= QR_EVERY {
                 last_qr = tokio::time::Instant::now();
-                if let Ok(png) = tab.qr().await {
-                    let qr = base64::engine::general_purpose::STANDARD.encode(png);
-                    if qr != sent {
-                        shown(&qr);
-                        sent = qr;
+                match tab.qr().await {
+                    Ok(png) => {
+                        let qr = base64::engine::general_purpose::STANDARD.encode(png);
+                        if qr != sent {
+                            shown(&qr);
+                            sent = qr;
+                        }
                     }
+                    Err(error) => missing = error,
                 }
+            }
+            if sent.is_empty() && started.elapsed() >= QR_WAIT {
+                return Err(format!("The verification QR did not appear: {missing}"));
             }
             if plugin.verified(net).await.map_err(|e| e.to_string())? {
                 return Ok(());
@@ -466,8 +515,15 @@ async fn verify(page: &Page, plugin: &AiStudio, net: &dyn Transport, shown: impl
         Err("The verification QR was not scanned in time".to_owned())
     }
     .await;
+    let saved = match &result {
+        Err(_) => tab.screenshot(json!({ "format": "png" })).await.ok().and_then(|png| std::fs::write(shot, png).ok()),
+        Ok(()) => None,
+    };
     tab.close().await;
-    result
+    match saved {
+        Some(()) => result.map_err(|error| format!("{error}. The page is saved in {}", shot.display())),
+        None => result,
+    }
 }
 
 /// The first signed-in address of `ListAccounts`: `["gaia.l.a.r", [["gaia.l.a", 1, name, email, ...]]]`.

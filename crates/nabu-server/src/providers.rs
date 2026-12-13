@@ -349,6 +349,7 @@ impl Server {
             Handle::Antigravity(p) => Ok(p.prefer_free()),
             Handle::ChatGpt(p) => Ok(p.prefer_free()),
             Handle::AiStudio(p) => Ok(p.prefer_free()),
+            Handle::ClaudeAccChat(p) => Ok(p.prefer_free()),
             _ => Err(failed(format!("{provider} has no Free priority"))),
         }
     }
@@ -358,6 +359,7 @@ impl Server {
             Handle::Antigravity(p) => p.set_prefer_free(enabled),
             Handle::ChatGpt(p) => p.set_prefer_free(enabled),
             Handle::AiStudio(p) => p.set_prefer_free(enabled),
+            Handle::ClaudeAccChat(p) => p.set_prefer_free(enabled),
             _ => return Err(failed(format!("{provider} has no Free priority"))),
         };
         saved.map_err(|error| failed(error.to_string()))

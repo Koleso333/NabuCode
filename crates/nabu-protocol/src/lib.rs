@@ -138,6 +138,8 @@ pub enum Request {
     SetCoArenaDirectChecks { enabled: bool },
     CoArenaExperimentalContext,
     SetCoArenaExperimentalContext { enabled: bool },
+    ClaudeChatFreeLimit,
+    SetClaudeChatFreeLimit { enabled: bool },
     CoArenaAdd { keys: Vec<String> },
     CoArenaRemove { email: String },
     CoArenaRemoveAll,
@@ -377,6 +379,7 @@ pub enum Reply {
     CoArenaQuota(CoArenaQuota),
     CoArenaDirectChecks(bool),
     CoArenaExperimentalContext(bool),
+    ClaudeChatFreeLimit(bool),
     ChatGptPreferFree(bool),
     AntigravityPreferFree(bool),
     PreferFree(bool),
@@ -455,7 +458,14 @@ pub enum Event {
     ProviderUpdated { provider: String },
     ProviderLoginFailed { provider: String, message: String },
     /// A new verification QR of the account (base64 PNG); it changes while the page waits for a scan.
-    ProviderVerification { provider: String, email: String, qr: String },
+    /// `error` with an empty QR: the verification stopped.
+    ProviderVerification {
+        provider: String,
+        email: String,
+        qr: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     AntigravityAccounts { accounts: Vec<Account> },
     AntigravityLoginFailed { message: String },
     AntigravityQuota { quota: Vec<Quota> },
@@ -685,6 +695,9 @@ pub struct ContextParts {
     pub tools: u64,
     pub messages: u64,
     pub deferred: u64,
+    pub model: ModelRef,
+    /// The window of `model` in this session; 0 when unknown.
+    pub limit: u64,
 }
 
 /// One bar of a provider's usage, the same for quotas, credits and money.
@@ -1079,7 +1092,7 @@ pub struct ModelKey {
     pub model_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelRef {
     #[serde(rename = "providerID")]
     pub provider_id: String,

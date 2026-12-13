@@ -134,7 +134,7 @@ impl AiStudio {
     /// Tier, verification and models in one go; remembers them for requests.
     pub async fn check(&self, net: &dyn Transport) -> Result<Check, Error> {
         let tier = self.rpc(net, "GetAiStudioBenefitTier", json!([])).await?;
-        let verified = self.rpc(net, "GetUserVerificationStatus", json!([])).await? == json!([2]);
+        let verified = verification_done(&self.rpc(net, "GetUserVerificationStatus", json!([])).await?);
         let list = self.rpc(net, "ListModels", json!([])).await?;
         let models = models::parse(&list);
         let pro = tier == json!([1]);
@@ -149,7 +149,7 @@ impl AiStudio {
 
     /// Asks only the verification status; used while the user scans the QR.
     pub async fn verified(&self, net: &dyn Transport) -> Result<bool, Error> {
-        let verified = self.rpc(net, "GetUserVerificationStatus", json!([])).await? == json!([2]);
+        let verified = verification_done(&self.rpc(net, "GetUserVerificationStatus", json!([])).await?);
         self.state.lock().unwrap().needs_verification = !verified;
         Ok(verified)
     }
@@ -288,6 +288,11 @@ impl AiStudio {
         }
         Ok((json_response(status, error.gemini_body(status), extra), permission))
     }
+}
+
+/// `GetUserVerificationStatus`: [1] asks for the QR scan, [2] is verified, [3] needs no verification.
+fn verification_done(status: &Value) -> bool {
+    status != &json!([1])
 }
 
 /// Wait after the `n`-th repeated refusal or untimed limit, counting from 0.

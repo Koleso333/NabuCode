@@ -464,6 +464,7 @@ export const ru = {
         verification: { title: "Верификация аккаунта", loading: "Загрузка QR…" },
         options: "Параметры",
         preferFree: { title: "Приоритет Free аккаунтов", description: "Если модель есть и на Free, и на платных аккаунтах, запрос идёт через Free" },
+        freeContextLimit: { title: "Ограничение контекста (для Free)", description: "Ограничивает контекст на Free аккаунтах, для стабильности модели и квоты" },
         directChecks: { title: "Проверять ключи в обход прокси" },
         experimentalContext: { title: "Экспериментальный контекст", description: "Окно контекста до 135k у поддерживаемых моделей. CoArena может отклонять длинные запросы" },
         partial: "Учтены только аккаунты с доступными данными о квоте",

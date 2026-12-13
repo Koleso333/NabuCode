@@ -23,6 +23,9 @@ const EDGE: usize = 80;
 const LINE_MAX: usize = 1000;
 /// How long output may keep coming after the process ends, from children it left running.
 const DRAIN: Duration = Duration::from_secs(2);
+/// How often a running command shows its output, and how much of its end.
+const LIVE_EVERY: Duration = Duration::from_millis(250);
+const LIVE_BYTES: usize = 16_000;
 
 /// Environment for every command: UTF-8 everywhere, no pagers, prompts or colors.
 const ENV: [(&str, &str); 11] = [
@@ -225,7 +228,7 @@ fn run(
             ("stderr", Stream::read(child.stderr.take())),
         ],
     };
-    let (end, texts): (End, Vec<(&str, String)>) = match wait(&mut child, timeout, signals) {
+    let (end, texts): (End, Vec<(&str, String)>) = match wait(&mut child, timeout, signals, &streams) {
         Some(end) => (end, streams.into_iter().map(|(name, stream)| (name, stream.finish())).collect()),
         None => {
             // What it printed so far is shown now and starts the task's log, which gets the rest
@@ -251,9 +254,19 @@ fn run(
 }
 
 /// How the command ended; `None` when the person sent a message meanwhile and it keeps running.
-fn wait(child: &mut Child, timeout: u64, signals: &Signals) -> Option<End> {
+fn wait(child: &mut Child, timeout: u64, signals: &Signals, streams: &[(&str, Stream)]) -> Option<End> {
     let deadline = Instant::now() + Duration::from_secs(timeout);
+    let mut shown = (Instant::now(), 0);
     loop {
+        if let Some(live) = &signals.live
+            && shown.0.elapsed() >= LIVE_EVERY
+        {
+            let size = streams.iter().map(|(_, stream)| stream.size()).sum();
+            if size != shown.1 {
+                live(streams.iter().map(|(_, stream)| stream.tail()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n"));
+            }
+            shown = (Instant::now(), size);
+        }
         match child.try_wait() {
             Ok(Some(status)) => return Some(End::Exit(status.code())),
             Ok(None) => {}
@@ -373,6 +386,24 @@ impl Stream {
         let _ = log.write_all(&bytes);
         *sink = Sink::Log(log);
         bytes
+    }
+
+    /// How many bytes it has printed so far.
+    fn size(&self) -> usize {
+        match &*self.sink.lock().unwrap() {
+            Sink::Memory(bytes) => bytes.len(),
+            Sink::Log(_) => 0,
+        }
+    }
+
+    /// The last lines so far, cleaned; the first line may be cut, so it goes.
+    fn tail(&self) -> String {
+        let sink = self.sink.lock().unwrap();
+        let Sink::Memory(bytes) = &*sink else { return String::new() };
+        let start = bytes.len().saturating_sub(LIVE_BYTES);
+        let text = String::from_utf8_lossy(&bytes[start..]);
+        let text = if start > 0 { text.split_once('\n').map_or("", |(_, rest)| rest) } else { &text };
+        clean(text)
     }
 
     /// The text so far; waits a little for the rest when children still hold the pipe.
@@ -697,6 +728,20 @@ mod tests {
             text.starts_with("stopped by the person") && text.contains("start"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_running_command_shows_its_output_so_far() {
+        if BASH.is_none() {
+            return;
+        }
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = seen.clone();
+        let signals = Signals { live: Some(Arc::new(move |text| sink.lock().unwrap().push(text))), ..Signals::default() };
+        run_bash(&std::env::temp_dir(), &json!({"command": "echo one; sleep 1; echo two; sleep 1"}), &signals, &Jobs::default()).unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().any(|text| text == "one"), "{seen:?}");
+        assert!(seen.iter().any(|text| text == "one\ntwo"), "{seen:?}");
     }
 
     #[test]

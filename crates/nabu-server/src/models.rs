@@ -90,6 +90,17 @@ impl Models {
         model: &ModelRef,
         request: &mut ir::Request,
     ) -> Result<Route, String> {
+        self.route_sized(session, model, request, 0)
+    }
+
+    /// `route` for a chat of `size` tokens, which may decide the account.
+    pub fn route_sized(
+        &self,
+        session: &str,
+        model: &ModelRef,
+        request: &mut ir::Request,
+        size: u64,
+    ) -> Result<Route, String> {
         match model.provider_id.as_str() {
             "antigravity" => {
                 let endpoint = self
@@ -103,7 +114,7 @@ impl Models {
                 })
             }
             "claude-account" => self.claude.route(session, model, request),
-            "claudeaccchat" => self.claudeaccchat.route(session, model, request),
+            "claudeaccchat" => self.claudeaccchat.route(session, model, request, size),
             "chatgpt-account" => self.chatgpt.route(session, model, request),
             "zcode-account" => self.zcode.route(session, model, request),
             "grok-account" => self.grok.route(session, model),
@@ -166,6 +177,21 @@ impl Models {
             .into_iter()
             .find(|m| m.id == model.model_id)?;
         Some((model.context, model.output))
+    }
+
+    /// `limits` as the session sees them: a provider's account may give it a smaller window.
+    pub fn session_limits(&self, session: &str, model: &ModelRef) -> Option<(u64, u64)> {
+        let (context, output) = self.limits(model)?;
+        let own = (model.provider_id == crate::claudeaccchat::ID)
+            .then(|| self.claudeaccchat.context(session, &model.model_id))
+            .flatten();
+        Some((own.unwrap_or(context), output))
+    }
+
+    /// Whether the turn should continue on another account than `account`.
+    pub fn outranked(&self, session: &str, model: &ModelRef, size: u64, account: &str) -> bool {
+        model.provider_id == crate::claudeaccchat::ID
+            && self.claudeaccchat.outranked(session, &model.model_id, size, account)
     }
 
     /// Whether `model` reads images; one the providers no longer list is taken to.

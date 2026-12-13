@@ -73,8 +73,8 @@ export type ProviderEntry = { id: string; name: string; auth: ProviderAuth; acco
  * One bar of a provider's usage. `share`: `used` of `total` = 1; `label` is the provider's own window or family name.
  * `idle`: the window starts with the first request. `partial`: some keys weren't checked, so the sum is short.
  */
-/** Estimated tokens of the next request by kind; deferred tools are not in it until loaded. */
-export type ContextParts = { system: number; tools: number; messages: number; deferred: number }
+/** Estimated tokens of the next request by kind; deferred tools are not in it until loaded. `limit` is `model`'s window in this session. */
+export type ContextParts = { system: number; tools: number; messages: number; deferred: number; model?: ModelRef; limit?: number }
 
 export type UsageBar = {
   label: string | null
@@ -389,6 +389,8 @@ export type Requests = {
   setCoArenaDirectChecks: { params: { enabled: boolean }; result: Done }
   coArenaExperimentalContext: { params: undefined; result: boolean }
   setCoArenaExperimentalContext: { params: { enabled: boolean }; result: Done }
+  claudeChatFreeLimit: { params: undefined; result: boolean }
+  setClaudeChatFreeLimit: { params: { enabled: boolean }; result: Done }
   coArenaAdd: { params: { keys: string[] }; result: Done }
   coArenaRemove: { params: { email: string }; result: Done }
   coArenaRemoveAll: { params: undefined; result: Done }
@@ -491,7 +493,7 @@ export type NabuEvent =
   | { type: "providersChanged" }
   | { type: "providerUpdated"; provider: string }
   | { type: "providerLoginFailed"; provider: string; message: string }
-  | { type: "providerVerification"; provider: string; email: string; qr: string }
+  | { type: "providerVerification"; provider: string; email: string; qr: string; error?: string }
   | { type: "agentRouterAccounts"; accounts: Account[] }
   | { type: "coArenaAccounts"; accounts: Account[] }
   | { type: "claudenAccounts"; accounts: Account[] }

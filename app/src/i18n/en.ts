@@ -460,6 +460,7 @@ export const en: Dictionary = {
         verification: { title: "Account verification", loading: "Loading QR…" },
         options: "Options",
         preferFree: { title: "Prefer Free accounts", description: "When a model is on both Free and paid accounts, requests go through Free" },
+        freeContextLimit: { title: "Context limit (Free)", description: "Limits context on Free accounts, to keep the model and quota stable" },
         directChecks: { title: "Check keys bypassing the proxy" },
         experimentalContext: { title: "Experimental context", description: "Up to 135k context for supported models. CoArena may reject long requests" },
         partial: "Only accounts with quota data are counted",

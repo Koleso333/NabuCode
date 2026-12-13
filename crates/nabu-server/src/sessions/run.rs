@@ -56,7 +56,9 @@ pub async fn reply(
             .guard(run(sessions, &user.model, request, &toolbox, &cancel, &mut turn, portable_history))
             .await
         {
-            Ok(RunStop::Failed(Error::Config(message))) => {
+            // The next run is routed anew and picks up from the stored history
+            Ok(None) => continue,
+            Ok(Some(RunStop::Failed(Error::Config(message)))) => {
                 break RunStop::Failed(
                     failover_error
                         .take()
@@ -64,7 +66,7 @@ pub async fn reply(
                         .unwrap_or(Error::Config(message)),
                 );
             }
-            Ok(stop) => {
+            Ok(Some(stop)) => {
                 failover_error = None;
                 stop
             }
@@ -135,6 +137,11 @@ pub(super) fn context_parts(sessions: &Arc<Sessions>, directory: &str, user: &Us
         tools: compact::tool_tokens(&toolbox.definitions()),
         messages: compact::estimate_messages(&request.messages),
         deferred: compact::tool_tokens(&toolbox.unloaded()),
+        model: user.model.clone(),
+        limit: sessions
+            .models
+            .session_limits(&user.session_id, &user.model)
+            .map_or(0, |(context, _)| context),
     }
 }
 
@@ -254,13 +261,14 @@ async fn run(
     cancel: &CancelToken,
     turn: &mut Turn<'_>,
     portable_history: bool,
-) -> Result<RunStop, ncore::core::ProviderError> {
+) -> Result<Option<RunStop>, ncore::core::ProviderError> {
+    let size = compact::estimate(&request) + compact::tool_tokens(&toolbox.definitions());
     let route = match sessions
         .models
-        .route(&turn.user.session_id, model, &mut request)
+        .route_sized(&turn.user.session_id, model, &mut request, size)
     {
         Ok(route) => route,
-        Err(e) => return Ok(RunStop::Failed(Error::Config(e))),
+        Err(e) => return Ok(Some(RunStop::Failed(Error::Config(e)))),
     };
     let mut generate = route.options.clone();
     generate.cache.get_or_insert_with(CachePolicy::default);
@@ -271,15 +279,16 @@ async fn run(
         max_steps: 1000,
         ..RunOptions::default()
     };
-    let hook = compact::BeforeStep::new(
+    let hook = Arc::new(compact::BeforeStep::new(
         sessions.clone(),
         turn.user.session_id.clone(),
         model.clone(),
+        route.account.clone(),
         cancel.clone(),
-    );
+    ));
     let agent = Agent::new(&sessions.models.core, &route.endpoint, Arc::new(TokioClock))
         .tools(toolbox)
-        .hook(Arc::new(hook));
+        .hook(hook.clone());
     let agent = if portable_history {
         agent.hook(Arc::new(PortableAgentRouterHistory))
     } else {
@@ -308,11 +317,11 @@ async fn run(
         }
         drop(events);
         sessions.models.finish_route(model, &route).await;
-        return Ok(out.stop);
+        return Ok((!hook.moving()).then_some(out.stop));
     }
     drop(events);
     sessions.models.finish_route(model, &route).await;
-    Ok(RunStop::Cancelled)
+    Ok(Some(RunStop::Cancelled))
 }
 
 /// The conversation so far as one request, behind the system prompt.

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Match, Show, Switch, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch, type JSX } from "solid-js";
 import { createStore } from "solid-js/store";
 import { Glyph } from "../controls";
 import { tr } from "../i18n";
@@ -199,12 +199,17 @@ function SkillPanel(props: { output: string }) {
   </div>}</Show>;
 }
 
-// The command in its own highlighted box, the output plain under it
-function ShellOutput(props: { command: string; output: string; lang: string }) {
+// The command in its own highlighted box, the output plain under it; a running command keeps its latest lines in view
+function ShellOutput(props: { command: string; output: string; lang: string; running: boolean }) {
+  let scroll: HTMLDivElement | undefined;
+  createEffect(() => {
+    props.output;
+    if (props.running && scroll) scroll.scrollTop = scroll.scrollHeight;
+  });
   const html = () => isLoaded(props.lang) && highlight(props.command, props.lang) || `<pre><code>${escapeHtml(props.command)}</code></pre>`;
   return <div class="tool-output">
     <CopyButton text={() => props.output ? `${props.command}\n\n${props.output}` : props.command} label={tr().chat.copy} class="output-copy" />
-    <div class="tool-scroll shell-body">
+    <div class="tool-scroll shell-body" ref={scroll}>
       <div class="shell-command" innerHTML={html()} />
       <Show when={props.output}><pre><code>{props.output}</code></pre></Show>
     </div>
@@ -237,16 +242,23 @@ function SearchResults(props: { text: string }) {
   </Show>;
 }
 
-// What a finished tool shows when expanded; undefined when there is nothing to show
+// A running command has no output yet; the server sends its latest lines in the metadata
+const shellOutput = (part: ToolPart) => {
+  const live = part.state.metadata?.output;
+  return stripAnsi(isRunning(part) ? typeof live === "string" ? live : "" : part.state.output ?? "").trimEnd();
+};
+
+// What a tool shows when expanded; undefined when there is nothing to show. Only shell commands show while running
 export function toolBody(part: ToolPart): (() => JSX.Element) | undefined {
-  if (isRunning(part)) return undefined;
+  const shell = part.tool === "bash" || part.tool === "powershell";
+  if (isRunning(part) && !shell) return undefined;
   const output = stripAnsi(part.state.output ?? "").trimEnd();
   const files = changedFiles(part);
   switch (part.tool) {
     case "edit": case "write":
       return files.length ? () => <div class="file-list"><For each={files}>{file => <FilePanel file={file} id={`${part.id}:${file.relativePath}`} />}</For></div> : undefined;
     case "bash": case "powershell":
-      return () => <ShellOutput command={part.state.input.command ?? ""} output={output} lang={part.tool === "bash" ? "shellscript" : "powershell"} />;
+      return () => <ShellOutput command={part.state.input.command ?? ""} output={shellOutput(part)} running={isRunning(part)} lang={part.tool === "bash" ? "shellscript" : "powershell"} />;
     case "read": return output ? () => <ReadPanel path={part.state.input.path ?? ""} text={output} /> : undefined;
     case "skill": return output ? () => <SkillPanel output={output} /> : undefined;
     case "search": return output ? () => <SearchResults text={output} /> : undefined;

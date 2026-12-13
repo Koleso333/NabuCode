@@ -184,6 +184,15 @@ async fn verification_request_marks_the_account() {
     assert!(!plugin.needs_verification());
 }
 
+#[tokio::test]
+async fn only_status_one_asks_for_verification() {
+    let (net, _, plugin, _) = setup();
+    for (status, verified) in [("[1]", false), ("[2]", true), ("[3]", true)] {
+        net.replies.lock().unwrap().push_back(reply(200, status));
+        assert_eq!(plugin.verified(&*net).await.unwrap(), verified, "{status}");
+    }
+}
+
 const REFUSED: &str = r#"[,[7,"The caller does not have permission"]]"#;
 
 fn now_ms() -> u64 {

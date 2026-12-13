@@ -174,6 +174,7 @@ impl Server {
         use nabu_protocol::ProviderAuth;
         use futures_util::future::join_all;
         self.forward_provider_events();
+        tokio::spawn(self.aistudio.clone().unload_idle());
         // Key providers can hold dozens of slow keys, so their models arrive later through events.
         let registry = self.registry();
         let accounts = async {
@@ -375,6 +376,11 @@ impl Server {
             Request::CoArenaExperimentalContext => Ok(Reply::CoArenaExperimentalContext(self.coarena.experimental_context())),
             Request::SetCoArenaExperimentalContext { enabled } => {
                 self.coarena.set_experimental_context(enabled).map_err(|error| failed(error.to_string()))?;
+                done
+            }
+            Request::ClaudeChatFreeLimit => Ok(Reply::ClaudeChatFreeLimit(self.claudeaccchat.free_limit())),
+            Request::SetClaudeChatFreeLimit { enabled } => {
+                self.claudeaccchat.set_free_limit(enabled).map_err(|error| failed(error.to_string()))?;
                 done
             }
             Request::CoArenaQuota => {

@@ -1,6 +1,6 @@
 [package]
 name = "everyend-tauri"
-version = "0.1.4-nightly.261208"
+version = "0.1.4-nightly.261213"
 edition = "2024"
 
 [features]

@@ -242,7 +242,9 @@ function App() {
     if (actual && actual.used > 0) return actual;
     const estimate = contextEstimate();
     const matches = estimate?.id === id && estimate.model === keyOf(model());
-    return { used: matches ? estimate.used : 0, limit: model().context, estimated: true };
+    // The session's own window, unless it was counted for the model picked before
+    const own = matches && `${estimate.parts.model?.providerID}/${estimate.parts.model?.modelID}` === estimate.model;
+    return { used: matches ? estimate.used : 0, limit: own && estimate.parts.limit || model().context, estimated: true };
   });
   const contextParts = createMemo(() => {
     const id = chatId();

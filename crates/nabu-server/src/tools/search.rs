@@ -81,7 +81,7 @@ pub async fn run(args: Value) -> Result<String, String> {
     let filters = &filters;
     let blocks = join_all(queries.iter().map(|query| async move {
         let full = format!("{query}{filters}");
-        let (brave, yahoo) = tokio::join!(brave(&full, fresh), yahoo(&full, fresh));
+        let (brave, yahoo) = tokio::join!(brave(&full, fresh, limit), yahoo(&full, fresh));
         block(query, &[("Brave", brave), ("Yahoo", yahoo)], limit)
     }))
     .await;
@@ -175,7 +175,7 @@ fn key(url: &str) -> String {
         .to_lowercase()
 }
 
-async fn brave(query: &str, fresh: Option<&str>) -> Answer {
+async fn brave(query: &str, fresh: Option<&str>, limit: usize) -> Answer {
     let mut request =
         get("https://search.brave.com/search").query(&[("q", query), ("source", "web")]);
     if let Some(fresh) = fresh {
@@ -188,9 +188,11 @@ async fn brave(query: &str, fresh: Option<&str>) -> Answer {
         request = request.query(&[("tf", age)]);
     }
     let html = page(request).await?;
-    let hits = parse_brave(&html);
-    if hits.is_empty() && html.contains("captcha") {
-        return Err("asked for a captcha".into());
+    let mut hits = parse_brave(&html);
+    hits.truncate(limit);
+    let hits = open_links(hits).await;
+    if hits.is_empty() {
+        return Err("no results on the page (captcha or a changed layout)".into());
     }
     Ok(hits)
 }
@@ -224,6 +226,7 @@ async fn page(request: reqwest::RequestBuilder) -> Result<String, String> {
         .map_err(|e| format!("reading the page failed: {e}"))
 }
 
+/// Brave hides result links as `/go/v1/…`; their `url` here is that path until `open_links`.
 fn parse_brave(html: &str) -> Vec<Hit> {
     let doc = Html::parse_document(html);
     let item = selector("div.snippet[data-type=\"web\"]");
@@ -252,7 +255,30 @@ fn parse_brave(html: &str) -> Vec<Hit> {
             date,
         })
     });
-    distinct(hits)
+    hits.collect()
+}
+
+/// Brave's "Check this link" page names the real address; hits whose link won't open are dropped.
+async fn open_links(hits: Vec<Hit>) -> Vec<Hit> {
+    let opened = join_all(hits.into_iter().map(open_link)).await;
+    distinct(opened.into_iter().flatten())
+}
+
+async fn open_link(hit: Hit) -> Option<Hit> {
+    if hit.url.starts_with("http") {
+        return Some(hit);
+    }
+    let html = page(get(&format!("https://search.brave.com{}", hit.url)))
+        .await
+        .ok()?;
+    let doc = Html::parse_document(&html);
+    let url = doc
+        .select(&selector("a.destination"))
+        .next()?
+        .value()
+        .attr("href")?
+        .to_owned();
+    Some(Hit { url, ..hit })
 }
 
 fn parse_yahoo(html: &str) -> Vec<Hit> {

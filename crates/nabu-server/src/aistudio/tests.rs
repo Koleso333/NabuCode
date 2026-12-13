@@ -24,6 +24,29 @@ async fn live_profile_checks_and_answers() {
     outcome.unwrap();
 }
 
+/// Idle browser is closed only when quiet long enough and never while a tab of it is held.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs AISTUDIO_PROFILE, a signed-in profile folder no other Chrome uses"]
+async fn live_idle_browser_closes_unless_held() {
+    use ncore_aistudio::Browser as _;
+    use page::Usage;
+    let page = Arc::new(Page::new(PathBuf::from(std::env::var("AISTUDIO_PROFILE").unwrap())));
+    assert!(matches!(page.usage(), Usage::Closed));
+    page.session().await.unwrap();
+    assert!(matches!(page.usage(), Usage::Idle(_)));
+    page.close_idle(Duration::from_secs(3600)).await;
+    assert!(matches!(page.usage(), Usage::Idle(_)));
+    let tab = page.new_tab().await.unwrap();
+    assert!(matches!(page.usage(), Usage::Busy));
+    page.close_idle(Duration::ZERO).await;
+    assert!(matches!(page.usage(), Usage::Busy));
+    tab.close().await;
+    drop(tab);
+    assert!(matches!(page.usage(), Usage::Idle(_)));
+    page.close_idle(Duration::ZERO).await;
+    assert!(matches!(page.usage(), Usage::Closed));
+}
+
 /// Prints each request the plugin sends, without cookies and signatures.
 struct Shown(HyperTransport);
 

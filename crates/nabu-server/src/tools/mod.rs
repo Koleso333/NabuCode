@@ -48,6 +48,8 @@ pub struct Signals {
     pub cancel: CancelToken,
     /// The person sent a message: commands and subagents go on in the background, waits end.
     pub wrap_up: CancelToken,
+    /// Where a running command shows its output so far.
+    pub live: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 #[derive(Clone, Copy)]
@@ -387,7 +389,12 @@ impl Toolbox {
             Some(self.order.read().await)
         };
         let directory = self.directory.clone();
-        let signals = signals.clone();
+        let mut signals = signals.clone();
+        let live_in = matches!(run, Run::Programs(_)).then(|| self.shown_in.clone()).flatten();
+        if let Some((sessions, session)) = live_in.clone() {
+            let call_id = call.id.clone();
+            signals.live = Some(Arc::new(move |output| sessions.link(&session, &call_id, json!({ "output": output }))));
+        }
         let jobs = self.jobs.clone();
         let tool = name.to_owned();
         let task = tokio::task::spawn_blocking(move || match run {
@@ -404,6 +411,10 @@ impl Toolbox {
             Run::Web(_) | Run::Browser(_) | Run::Wait => unreachable!("web, browser and wait tools run above"),
         });
         let (result, files) = task.await.map_err(|e| format!("the tool crashed: {e}"))?;
+        // The finished call has the whole output; the live one must not stay in its metadata.
+        if let Some((sessions, session)) = &live_in {
+            sessions.link(session, &call.id, Value::Null);
+        }
         if let (Some((sessions, session)), false) = (&self.shown_in, files.is_empty()) {
             sessions.link(session, &call.id, json!({ "files": files }));
         }
@@ -448,7 +459,7 @@ impl Tools for Toolbox {
     ) -> BoxFuture<'a, ToolResult> {
         boxed(async move {
             let running = self.interrupt.call();
-            let signals = Signals { cancel: cancel.clone(), wrap_up: running.wrap_up.clone() };
+            let signals = Signals { cancel: cancel.clone(), wrap_up: running.wrap_up.clone(), live: None };
             let outcome = match serde_json::from_str::<Value>(&call.args) {
                 Ok(args) => self.run(call, args, &signals).await,
                 Err(e) => Err(format!("arguments are not valid JSON: {e}")),

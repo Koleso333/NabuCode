@@ -281,7 +281,7 @@ div:has(> .dialog-backdrop) ~ div > .dialog-backdrop { background: transparent; 
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .dialog-head .icon-button { margin: -2px -6px 0 0; }
-.verification-qr { display: grid; place-items: center; min-height: 220px; margin-top: 12px; color: var(--muted); font-size: 13px; }
+.verification-qr { display: grid; place-items: center; min-height: 220px; margin-top: 12px; color: var(--muted); font-size: 13px; text-align: center; overflow-wrap: anywhere; }
 .verification-qr img { width: 220px; border-radius: 6px; }
 .update-meter { margin: 14px 0 6px; }
 .update-meter .meter-fill { background: var(--strong); }

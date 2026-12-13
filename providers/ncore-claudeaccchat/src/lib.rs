@@ -103,6 +103,12 @@ fn reset_session(
     session.limits = limits.clone();
 }
 
+/// Whether `messages` no longer continue the history already sent.
+fn rewrites(prefix: &[Value], messages: &[Value]) -> bool {
+    !prefix.is_empty()
+        && (messages.len() < prefix.len() + 2 || messages[..prefix.len()] != *prefix)
+}
+
 fn is_side_channel_absent(error: &ncore::core::ProviderError) -> bool {
     error.status == Some(404)
         && serde_json::from_slice::<Value>(&error.raw)
@@ -449,6 +455,16 @@ impl ClaudeAccChat {
             ));
         }
         session.limits = self.limits.clone();
+        // Compaction rewrites history mid-turn: a new conversation replays what is left of it
+        if self.config.replay_history && rewrites(&session.prefix, &messages) {
+            let old = session.conversation.clone();
+            reset_session(session, &credentials, &model, &system, &self.limits);
+            if let Some(old) = old {
+                delete_conversation(self.net.as_ref(), &credentials, &old)
+                    .await
+                    .map_err(failure)?;
+            }
+        }
         let first = session.prefix.is_empty();
         let offset = if first {
             if self.config.replay_history {
@@ -457,9 +473,7 @@ impl ClaudeAccChat {
                 0
             }
         } else {
-            if messages.len() < session.prefix.len() + 2
-                || messages[..session.prefix.len()] != session.prefix
-            {
+            if rewrites(&session.prefix, &messages) {
                 return Err(failure(
                     "history was rewritten; close the session before replacing context",
                 ));
