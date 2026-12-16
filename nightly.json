@@ -1,11 +1,11 @@
 {
-    "version":  "0.1.4-nightly.261213",
-    "notes":  "- Claude Chat: account tier (Free, Pro, Max, Team) is shown, plus a Prefer Free accounts switch\n- Claude Chat: optional context limit for Free accounts (150k Sonnet, 200k Haiku); bigger chats move to a paid account, even mid-reply\n- Context indicator shows the real window of the current chat\n- Claude Chat: a model\u0027s own weekly limit (like Fable) is shown by name, and codename windows are hidden\n- Fix: Claude Chat replies failing with \"history was rewritten\" after context compaction\n- AI Studio: new Google accounts get through the welcome and terms pages, and verification no longer waits 15 minutes when no QR shows\n- AI Studio: idle browsers close after 5 minutes to save memory\n- A running bash or PowerShell command shows its output live in the chat\n- Web search: Brave results open at their real addresses",
-    "pub_date":  "2026-12-13T01:59:44Z",
+    "version":  "0.1.4-nightly.261216",
+    "notes":  "- New interface: smoother animations, cleaner hover states and even spacing across the app\n- More reliable sending, queue and attachments when switching projects or chats mid-reply\n- Fixes for diff updates, terminal, streaming Markdown, model picker and narrow windows\n- File and browser panels take turns when the window is too narrow\n- Warnings from a session now show up in the chat\n- Faster and lighter server after a large internal cleanup of providers",
+    "pub_date":  "2026-12-16T06:12:02Z",
     "platforms":  {
                       "windows-x86_64":  {
-                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVG1BM0lhZVFnb2tiNzVYY3lldGdtVmIzZUo5TXZ4TFIvaXRkVnkrN2tTemJ3VzAzWG9vZk1hVjA2MVp1ZjVBL1JaWHJLL0RTaE8rLzlXRGVsYVloYTJFUEpsTmFsK0FRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTI2OTY3CWZpbGU6bmFidWNvZGUtaW5zdGFsbGVyLmV4ZQl2ZXJzaW9uOjAuMS40LW5pZ2h0bHkuMjYxMjEzCnVEczd3RVBnWXZDcnVpOTZJUGtvKzY0aVlBL3BrcUJoZTFoM0ZsUkNvRWF2RXIzWXJROVdhR2wrZjc4TURDcmxSUm5wUW50K0pIdSswaHRGOHVvdUF3PT0K",
-                                             "url":  "https://github.com/Koleso333/NabuCode/releases/download/v0.1.4-nightly.261213/nabucode-installer.exe"
+                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVG1BM0lhZVFnb2pVekpEQ2xIV1JrWmJDcERHdWZtYjNLd0JCZG9Cb0ttRFNaUi9UMm1DZmF4TjlMQzlWdFVsZHQ1c1JwWlhCV0ltY28vSlJHQ1JPR3JDUDZraGNyWXdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDAxMzkxCWZpbGU6bmFidWNvZGUtaW5zdGFsbGVyLmV4ZQl2ZXJzaW9uOjAuMS40LW5pZ2h0bHkuMjYxMjE2Ci9IeHhMeHByMEw5N3pqQTF1MGtKMjRxNHpoNHR4WFBsYnpZdnFtY1pJRWhJMjB2S3hXTVFQT0tNZG1NYnUzdklQUUVPRXQrbGdBNFNUTTBMOVZ6b0JRPT0K",
+                                             "url":  "https://github.com/Koleso333/NabuCode/releases/download/v0.1.4-nightly.261216/nabucode-installer.exe"
                                          }
                   }
 }
