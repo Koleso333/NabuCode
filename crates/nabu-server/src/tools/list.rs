@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ncore::core::ir::ToolDef;
+use nabu_route::ir::ToolDef;
 use serde_json::{Value, json};
 
 use super::{SHOWN, listing, num_arg, root, shown, size, walker};

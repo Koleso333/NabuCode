@@ -55,7 +55,7 @@ async fn head(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-async fn serve(mut client: TcpStream, upstream: Option<&Url>) {
+pub async fn serve(mut client: TcpStream, upstream: Option<&Url>) {
     let connected =
         tokio::time::timeout(Duration::from_secs(20), prepare(&mut client, upstream)).await;
     let mut remote = match connected {

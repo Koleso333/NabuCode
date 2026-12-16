@@ -1,3 +1,4 @@
+use crate::route::Convert;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -6,15 +7,15 @@ use nabu_protocol::{
     CompactionPhase, CompactionSettings, Event, Message, MessageWithParts, ModelRef, Part, Prompt,
     SessionCompaction, SessionStatus, ToolState,
 };
-use ncore::core::ir::{
+use nabu_route::ir::{
     self, Accumulator, Block, Delta, ReasoningCfg, Role, StopReason, StreamEvent,
 };
-use ncore::rt::{BoxFuture, boxed};
-use ncore::{AgentHook, CancelToken};
+use nabu_route::{BoxFuture, boxed};
+use nabu_route::{AgentHook, CancelToken};
 use serde::{Deserialize, Serialize};
 
 use super::{Interrupt, Sessions, id, missing, run};
-use crate::models::Models;
+use nabu_route::Models;
 use crate::skills;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -60,26 +61,40 @@ impl Sessions {
         session: &str,
         model: ModelRef,
         focus: &str,
-        then: Option<Prompt>,
+        command: Option<Prompt>,
     ) -> Result<(), String> {
         let cancel = CancelToken::new();
+        self.models.check_enabled(&model.convert())?;
         let directory = {
             let mut state = self.state.lock().unwrap();
-            let directory = state
-                .docs
-                .get(session)
-                .ok_or_else(|| missing(session))?
-                .session
-                .directory
-                .clone();
+            let doc = state.docs.get(session).ok_or_else(|| missing(session))?;
+            let directory = doc.session.directory.clone();
+            let digest = command.as_ref().map(super::queue::fingerprint);
+            if let (Some(prompt), Some(hash)) = (&command, &digest)
+                && doc.duplicate(&prompt.message_id, hash)?
+            {
+                return Ok(());
+            }
             if state.running.contains_key(session) {
                 return Err("The session is still answering".into());
             }
+            if let (Some(prompt), Some(hash)) = (command, digest) {
+                let key = prompt.message_id.clone();
+                let rest = super::marks::without_command(prompt);
+                let doc = state.docs.get_mut(session).unwrap();
+                doc.accepted.insert(key.clone(), hash);
+                let saved = if rest.parts.is_empty() {
+                    self.store.save_checked(doc).map_err(|error| error.to_string())
+                } else {
+                    self.enqueue(&mut state, rest)
+                };
+                if let Err(error) = saved {
+                    state.docs.get_mut(session).unwrap().accepted.remove(&key);
+                    return Err(error);
+                }
+            }
             state.running.insert(session.into(), Arc::new(Interrupt::new(cancel.clone())));
             state.asked_compaction.insert(session.into());
-            if let Some(prompt) = then {
-                self.enqueue(&mut state, prompt);
-            }
             directory
         };
         let result = self
@@ -120,7 +135,7 @@ impl Sessions {
     }
 
     pub(super) fn attachments_for(&self, session: &str, model: &ModelRef) -> run::Attachments {
-        run::Attachments { dir: self.store.attachments(session), images: self.models.takes_images(model) }
+        run::Attachments { dir: self.store.attachments(session), images: self.models.takes_images(&model.convert()) }
     }
 
     async fn compact_history(
@@ -148,7 +163,7 @@ impl Sessions {
                 .ok_or("No earlier messages to compact")?;
             (source, doc.session.directory.clone())
         };
-        let model_name = self.models.name(model);
+        let model_name = self.models.name(&model.convert());
         let route = format!("{session}:compact");
         let progress = CompactionProgress::new(self, session, &directory, auto_before.is_some());
         let summary = summarize(
@@ -510,7 +525,7 @@ async fn summarize(
     progress: &CompactionProgress<'_>,
 ) -> Result<String, String> {
     let (context, output) = models
-        .limits(model)
+        .limits(&model.convert())
         .ok_or("The compaction model is unavailable")?;
     let context = if context > 0 { context } else { 16_000 };
     let output = if output > 0 { output } else { 16_384 };
@@ -589,10 +604,9 @@ async fn summarize_chunk(
         stream: true,
         ..Default::default()
     };
-    let route = models.route(session, model, &mut request)?;
+    let route = models.route(session, &model.convert(), &mut request)?;
     let mut stream = models
-        .core
-        .generate(&route.endpoint, &request, &route.options, cancel)
+        .generate(&route, &request, cancel)
         .await
         .map_err(|e| e.to_string())?;
     let mut acc = Accumulator::default();
@@ -698,7 +712,7 @@ impl BeforeStep {
         let outranked = self.account.as_ref().is_some_and(|account| {
             self.sessions
                 .models
-                .outranked(&self.session, &self.model, estimate(request), account)
+                .outranked(&self.session, &self.model.convert(), estimate(request), account)
         });
         if outranked {
             self.moving.store(true, Ordering::Relaxed);
@@ -725,7 +739,7 @@ impl BeforeStep {
             let Some((context, _)) = self
                 .sessions
                 .models
-                .session_limits(&self.session, &self.model)
+                .session_limits(&self.session, &self.model.convert())
                 .filter(|(context, _)| *context > 0)
             else {
                 return Ok(());
@@ -933,7 +947,7 @@ mod tests {
 
     #[test]
     fn responses_includes_an_empty_reply_error_between_prompts() {
-        use ncore::core::{Format, codec};
+        use nabu_route::testing::{Format, codec};
         use serde_json::{Value, json};
 
         let failed = serde_json::from_value(json!({
@@ -1039,7 +1053,7 @@ mod tests {
 
     #[test]
     fn microcompact_keeps_recent_results_and_old_errors() {
-        use ncore::core::ir::ToolResult;
+        use nabu_route::ir::ToolResult;
         let large = "x".repeat(500);
         let mut messages = vec![ir::Message::new(
             Role::User,
@@ -1063,7 +1077,7 @@ mod tests {
 
     #[test]
     fn compacted_tool_step_keeps_the_result_id_and_both_ends() {
-        use ncore::core::ir::ToolResult;
+        use nabu_route::ir::ToolResult;
         let original = format!("start{}end", "ж".repeat(5_000));
         let mut messages = [ir::Message::new(
             Role::User,

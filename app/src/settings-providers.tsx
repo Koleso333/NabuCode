@@ -320,7 +320,7 @@ function VerificationDialog(props: { provider: string; email: string; onClose: (
     .then(reply => { if (!qr()) setQr(reply.qr); }, showFailure);
   return <Dialog title={text().title} onClose={props.onClose} onCloseButton={props.onClose}>
     <div class="verification-qr">
-      <Show when={qr()} fallback={<span>{error() || text().loading}</span>}><img src={`data:image/png;base64,${qr()}`} alt={text().title} draggable={false} /></Show>
+      <Show when={qr()} fallback={<span classList={{ "verification-error": !!error() }}>{error() || text().loading}</span>}><img src={`data:image/png;base64,${qr()}`} alt={text().title} draggable={false} /></Show>
     </div>
   </Dialog>;
 }
@@ -363,13 +363,17 @@ function RemoveAllButton(props: { disabled: boolean; onConfirm: () => void }) {
 
 /** A provider option kept on the server: read once, saved on every switch. */
 function OptionRow(props: { text: Text; load: () => Promise<boolean>; save: (enabled: boolean) => Promise<unknown> }) {
-  const [on, setOn] = createSignal(false);
+  const [on, setOn] = createSignal<boolean>();
+  const [saving, setSaving] = createSignal(false);
   void props.load().then(setOn, showFailure);
   function change(next: boolean) {
-    setOn(next);
-    props.save(next).catch(cause => { setOn(!next); showFailure(cause); });
+    if (saving()) return;
+    setSaving(true);
+    void props.save(next).then(() => setOn(next), showFailure).finally(() => setSaving(false));
   }
-  return <ToggleRow text={props.text} on={on()} onChange={change} />;
+  return <Show when={on() !== undefined} fallback={<Row title={props.text.title}>{tr().common.loading}</Row>}>
+    <ToggleRow text={props.text} on={!!on()} onChange={change} />
+  </Show>;
 }
 
 export function ModelsPage() {

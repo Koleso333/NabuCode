@@ -1,3 +1,4 @@
+use crate::route::Convert;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -5,10 +6,10 @@ use nabu_protocol::{
     AccountStatus, Event, Message, ModelRef, Part, Prompt, PromptPart, Reply, Request,
     SessionStatus,
 };
-use ncore::core::ir;
-use ncore::rt::{BoxFuture, boxed, header};
-use ncore::{CancelToken, HttpRequest, HttpResponse, Transport, TransportError};
-use ncore_tokio::HyperTransport;
+use nabu_route::ir;
+use nabu_route::{BoxFuture, boxed, testing::header};
+use nabu_route::{CancelToken, testing::{HttpRequest, HttpResponse, Transport, TransportError}};
+use nabu_route::testing::HyperTransport;
 use serde_json::{Value, json};
 
 use crate::Server;
@@ -112,7 +113,7 @@ async fn gemini_effort_is_listed_per_model_and_sent_in_the_native_request() {
         Arc::new(GeminiTransport::default()),
     );
     add_key(&server, "test-effort", 1).await;
-    let provider = server.gemini.provider().unwrap();
+    let provider = server.router.gemini_provider().unwrap();
     let efforts = |id: &str| {
         &provider
             .models
@@ -165,17 +166,15 @@ async fn gemini_effort_is_listed_per_model_and_sent_in_the_native_request() {
             stream: true,
             ..Default::default()
         };
-        let route = server
+        let route = server.router
             .models
-            .route("test-session", &model, &mut request)
+            .route("test-session", &model.convert(), &mut request)
             .unwrap();
-        let generation = server
+        let generation = server.router
             .models
-            .core
             .generate(
-                &route.endpoint,
+                &route,
                 &request,
-                &route.options,
                 &CancelToken::new(),
             )
             .await
@@ -316,7 +315,7 @@ async fn gemini_refusals_keep_the_reason_and_only_block_the_affected_key_and_mod
     );
 
     add_key(&server, "test-second", 2).await;
-    server.gemini.check_all().await;
+    server.router.check_keys("gemini").await;
     assert_eq!(
         prompt(&server, &session.id, LIMITED, 7).await.unwrap(),
         "OK"

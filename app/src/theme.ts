@@ -10,7 +10,7 @@ export const themeName = (id: string) => (themes as ThemeCatalog)[id].name;
 
 function readSaved(): ThemeChoice | null {
   try {
-    const saved = JSON.parse(localStorage.getItem("everyend-theme") || "null");
+    const saved = JSON.parse(localStorage.getItem("alwaysend-theme") || "null");
     if (!saved) return null;
     return {
       theme: Object.hasOwn(themes, saved.theme) ? saved.theme : "oc-2",
@@ -34,6 +34,9 @@ export function applyTheme() {
   const palette = (themes as ThemeCatalog)[theme][dark ? "dark" : "light"];
   for (const [name, color] of Object.entries(palette)) document.documentElement.style.setProperty(`--${name}`, color);
   document.documentElement.dataset.mode = dark ? "dark" : "light";
+  if (!preview.theme && !preview.mode) {
+    try { localStorage.setItem("alwaysend-startup", JSON.stringify({ mode, chrome: palette.chrome })); } catch {}
+  }
   document.documentElement.dataset.theme = theme;
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", palette.chrome);
   const startup = document.getElementById("startup");
@@ -42,7 +45,7 @@ export function applyTheme() {
 
 export function saveTheme(next: Partial<ThemeChoice>) {
   setChoice({ ...choice(), ...next });
-  localStorage.setItem("everyend-theme", JSON.stringify(choice()));
+  localStorage.setItem("alwaysend-theme", JSON.stringify(choice()));
   preview = {};
   applyTheme();
 }

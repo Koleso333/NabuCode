@@ -23,12 +23,9 @@ export const en: Dictionary = {
     loading: "Loading...",
   },
   window: {
-    menu: "Menu",
     sidebar: "Sidebar",
     newChat: "New chat",
-    search: "Search",
     openProjectFolder: "Open project folder",
-    fileManager: "File Manager",
     browser: "Browser",
     terminal: "Terminal",
     fileTree: "File tree",
@@ -38,6 +35,7 @@ export const en: Dictionary = {
     restore: "Restore",
   },
   sidebar: {
+    search: "Search",
     newChat: "New chat",
     settings: "Settings",
     projects: "Projects",
@@ -95,6 +93,7 @@ export const en: Dictionary = {
     unsupported: "Not supported",
   },
   selector: {
+    more: "More",
     searchModels: "Search models",
     searchProjects: "Search projects",
     searchBranches: "Search branches",
@@ -246,7 +245,7 @@ export const en: Dictionary = {
       expandEdits: { title: "Expand edit tool parts", description: "Show file edits and writes expanded in the timeline" },
       progressBar: { title: "Show session progress bar", description: "Animated bar at the top while the agent works" },
       effortPicker: { title: "Effort picker", description: "How the model's effort level is picked" },
-      effortPickers: { slider: "Slider", buttons: "Buttons" },
+      effortPickers: { list: "List", slider: "Slider", buttons: "Buttons" },
       markStyle: { title: "Mark style", description: "How skills and commands stand out in the message field" },
       markStyles: { classic: "Classic", difference: "Difference" },
       notifications: "System notifications",
@@ -379,6 +378,10 @@ export const en: Dictionary = {
       } as Record<string, string>,
       custom: { title: "Custom provider", note: "A provider with an OpenAI, Anthropic or similar API at an address" },
       customPage: {
+        discardTitle: "Discard changes?",
+        discardNote: "Returning to the provider list will discard your unsaved changes.",
+        discard: "Discard",
+        continueEditing: "Continue editing",
         newTitle: "New provider",
         connection: "Connection",
         kind: "Setup",

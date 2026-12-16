@@ -9,7 +9,7 @@ type FontMeta = { family: string; category: string; popularity: number; isOpenSo
 const listLimit = 50;
 const inTauri = "__TAURI_INTERNALS__" in window;
 const fallbacks: Record<FontKind, string> = {
-  ui: "Geist, sans-serif",
+  ui: "Inter, sans-serif",
   code: "'Geist Mono', Consolas, monospace",
   terminal: "'Geist Mono', Consolas, monospace",
 };

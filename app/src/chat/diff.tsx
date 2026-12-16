@@ -19,18 +19,30 @@ function parsePatch(patch: string) {
   let old = 0;
   let next = 0;
   let hunks = 0;
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const line of patch.split("\n")) {
-    if (line.startsWith("---") || line.startsWith("+++") || line.startsWith("\\")) continue;
-    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    const hunk = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
     if (hunk) {
       if (hunks++ > 0) rows.push({ kind: "skip", number: "", text: "⋯" });
       old = Number(hunk[1]);
-      next = Number(hunk[2]);
+      next = Number(hunk[3]);
+      oldLeft = Number(hunk[2] ?? 1);
+      newLeft = Number(hunk[4] ?? 1);
       continue;
     }
-    if (line[0] === "+") rows.push({ kind: "add", number: next++, text: line.slice(1) });
-    else if (line[0] === "-") rows.push({ kind: "del", number: old++, text: line.slice(1) });
-    else if (hunks > 0) { rows.push({ kind: "ctx", number: next++, text: line.slice(1) }); old++; }
+    if (line[0] === "+" && newLeft > 0) {
+      rows.push({ kind: "add", number: next++, text: line.slice(1) });
+      newLeft--;
+    } else if (line[0] === "-" && oldLeft > 0) {
+      rows.push({ kind: "del", number: old++, text: line.slice(1) });
+      oldLeft--;
+    } else if (line[0] === " " && oldLeft > 0 && newLeft > 0) {
+      rows.push({ kind: "ctx", number: next++, text: line.slice(1) });
+      old++;
+      oldLeft--;
+      newLeft--;
+    }
   }
   return rows;
 }

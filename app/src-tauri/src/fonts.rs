@@ -25,7 +25,7 @@ pub(crate) async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T, 
 
 fn fonts_dir() -> Result<PathBuf, String> {
     let base = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
-    let dir = PathBuf::from(base).join("EveryEnd/fonts");
+    let dir = PathBuf::from(base).join("AlwaysEnd/fonts");
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     Ok(dir)
 }

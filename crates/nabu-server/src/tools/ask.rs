@@ -1,6 +1,6 @@
 use nabu_protocol::{Question, QuestionOption};
-use ncore::CancelToken;
-use ncore::core::ir::ToolDef;
+use nabu_route::CancelToken;
+use nabu_route::ir::ToolDef;
 use serde_json::{Value, json};
 
 use crate::sessions::Sessions;

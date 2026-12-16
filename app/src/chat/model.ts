@@ -24,6 +24,7 @@ export type Message = {
   attachments?: Attachment[];
   parts: Part[];
   created: number;
+  pending?: boolean;
   completed?: number;
   model?: string;
   /** A user message: the model, effort and fast mode it went with. */
@@ -46,6 +47,7 @@ export type Chat = {
   ask?: PendingAsk;
   /** Older messages are still on the server. */
   more?: boolean;
+  ready?: boolean;
 };
 
 export type FileChange = { filePath: string; relativePath: string; type: "add" | "update" | "delete"; patch: string; additions: number; deletions: number };

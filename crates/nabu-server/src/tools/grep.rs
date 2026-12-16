@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use ncore::core::ir::ToolDef;
+use nabu_route::ir::ToolDef;
 use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
 

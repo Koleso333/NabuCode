@@ -1,8 +1,8 @@
-import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { tr } from "./i18n";
 import { ContextMenu, Glyph, IconButton, MenuItem } from "./controls";
 import { showFailure } from "./errors";
-import { activeTerminal, closeTerminal, openTerminal, setTerminalScreen, shells, showTerminal, terminalsOf } from "./terminals";
+import { openingTerminal, activeTerminal, closeTerminal, openTerminal, setTerminalScreen, shells, showTerminal, terminalsOf } from "./terminals";
 import { terminalView } from "./terminal-view";
 
 /** The bottom panel of a project's terminals: tabs over the screen of the shown one. */
@@ -17,16 +17,23 @@ export function TerminalPanel(props: { directory: string; left: number; height: 
   let tabs!: HTMLDivElement;
   let bar!: HTMLDivElement;
 
+  createEffect(on(() => props.directory, () => {
+    onCleanup(() => screen.replaceChildren());
+  }));
   createEffect(on(() => active()?.id, id => {
-    if (!id) return screen.replaceChildren();
-    terminalView(id).show(screen);
+    if (!id) return;
+    const view = terminalView(id);
+    view.show(screen);
+    onCleanup(() => view.hide());
     tabs.querySelector<HTMLElement>(`[data-id="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }));
 
   // The fades show only where tabs are hidden behind the edge
   const measure = () => setEdges({ start: tabs.scrollLeft < 1, end: tabs.scrollLeft + tabs.clientWidth > tabs.scrollWidth - 1 });
   onMount(() => {
-    new ResizeObserver(measure).observe(tabs);
+    const observer = new ResizeObserver(measure);
+    observer.observe(tabs);
+    onCleanup(() => observer.disconnect());
     setTerminalScreen(screen);
   });
   createEffect(on(() => list().length, () => requestAnimationFrame(measure)));
@@ -66,7 +73,8 @@ export function TerminalPanel(props: { directory: string; left: number; height: 
         </div>
         <span class="terminal-fade start" /><span class="terminal-fade end" />
       </div>
-      <IconButton name="plus-thin" label={text().new} size={15} width={25} class="terminal-button terminal-add" onClick={() => add()}
+      <Show when={openingTerminal(props.directory)}><span role="status">{tr().common.loading}</span></Show>
+      <IconButton name="plus-thin" label={text().new} size={15} width={25} class="terminal-button terminal-add" onClick={openingTerminal(props.directory) ? undefined : () => add()}
         onContextMenu={event => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, shells: true }); }} />
       <span class="terminal-bar-space" />
       <IconButton name="dots-vertical" label={text().more} size={15} width={25} class="terminal-button terminal-more" selected={!!menu() && !menu()!.shells}

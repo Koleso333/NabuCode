@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use ncore::core::ir::ToolDef;
+use nabu_route::ir::ToolDef;
 use regex::{Regex, RegexBuilder};
 use reqwest::Url;
 use scraper::{ElementRef, Html, Selector};

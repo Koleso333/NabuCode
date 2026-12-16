@@ -4,7 +4,7 @@
 use std::pin::pin;
 use std::sync::Mutex;
 
-use ncore::CancelToken;
+use nabu_route::CancelToken;
 
 /// One running turn: its stop button and its interruption.
 pub struct Interrupt {

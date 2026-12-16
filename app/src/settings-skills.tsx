@@ -31,7 +31,7 @@ function sendSources() {
   return Promise.all([request("setSkillSources", { sources }), request("setDisabledSkills", { paths: [...preferences.disabledSkills] })]);
 }
 
-// The panel leaves the sources to everyend
+// The panel leaves the sources to alwaysend
 if (!demoMode && !panelMode) onConnected(() => void sendSources().catch(() => undefined));
 
 function SkillMark(props: { harness: SkillHarness }) {

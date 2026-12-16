@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone};
-use ncore::CancelToken;
+use nabu_route::CancelToken;
 use serde_json::{Value, json};
 
 /// Background waits of one session, `wait1`, `wait2`, …; kept in a file so they outlive a restart.

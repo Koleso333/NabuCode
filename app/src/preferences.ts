@@ -1,6 +1,6 @@
 import { createStore, type SetStoreFunction } from "solid-js/store";
 
-export type EffortPickerKind = "slider" | "buttons";
+export type EffortPickerKind = "list" | "slider" | "buttons";
 export type MarkStyle = "classic" | "difference";
 export type SearchEngine = "google" | "bing" | "duckduckgo" | "brave" | "ecosia" | "startpage";
 
@@ -19,7 +19,7 @@ const defaults = {
   // Empty: the channel of the installed version
   updateChannel: "" as "" | "stable" | "beta" | "nightly",
   fonts: { ui: "", code: "", terminal: "" },
-  effortPicker: "slider" as EffortPickerKind,
+  effortPicker: "list" as EffortPickerKind,
   markStyle: "classic" as MarkStyle,
   chat: { responseStages: true, reasoning: true, expandCommands: false, diffSummary: false, expandEdits: false, progressBar: true },
   notifications: { agent: true, permissions: true, errors: false },
@@ -33,7 +33,7 @@ const defaults = {
 
 export type Preferences = typeof defaults;
 
-const key = "everyend-settings";
+const key = "alwaysend-settings";
 
 // Saved values are laid over defaults so new settings appear without a migration
 function merge<T>(base: T, saved: unknown): T {

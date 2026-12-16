@@ -15,6 +15,18 @@ export const searchEngines: Record<SearchEngine, { name: string; url: string }> 
 };
 
 // Tabs of each chat by its session id, and the tab shown in each
+const [opening, setOpening] = createStore<Record<string, boolean>>({});
+export const openingBrowser = (session: string) => !!opening[session];
+
+export async function ensureBrowser(session: string) {
+  if (opening[session]) return;
+  setOpening(session, true);
+  try {
+    await loadBrowserTabs(session);
+    if (!browserTabsOf(session).length) await openBrowserTab(session);
+  } finally { setOpening(session, false); }
+}
+
 const [lists, setLists] = createStore<Record<string, BrowserTab[]>>({});
 const [shown, setShown] = createStore<Record<string, string>>({});
 

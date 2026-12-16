@@ -1,8 +1,9 @@
+use crate::route::Convert;
 use std::sync::Arc;
 use std::time::Instant;
 
 use nabu_protocol::{Message, ModelRef, Part, Provider};
-use ncore::CancelToken;
+use nabu_route::CancelToken;
 use serde_json::json;
 
 use super::Sessions;
@@ -18,7 +19,7 @@ pub struct Spawner {
 
 impl Spawner {
     pub fn providers(&self) -> Vec<Provider> {
-        self.sessions.models.providers()
+        self.sessions.models.providers().convert()
     }
 
     /// `provider/model` of the agent's own model.
@@ -52,7 +53,7 @@ impl Spawner {
             }
         };
         let model = self.model(&ask, last)?;
-        let name = self.sessions.models.name(&model);
+        let name = self.sessions.models.name(&model.convert());
         let run_cancel = CancelToken::new();
         let id = jobs.sub_start(
             ask.id.as_deref(),

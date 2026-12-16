@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use futures_util::future::join_all;
-use ncore::core::ir::ToolDef;
+use nabu_route::ir::ToolDef;
 use scraper::{ElementRef, Html, Selector};
 use serde_json::{Value, json};
 

@@ -11,7 +11,7 @@ const keyOf = (providerID: string, modelID: string) => `${providerID}\n${modelID
 export const providerIcon = (id: string) => `providers/${id === "claudeaccchat" ? "claude-account" : providerIcons.has(id) ? id : "synthetic"}`;
 
 // The last list the server gave, so models are on offer before the server has checked its providers
-const cacheKey = "everyend-models";
+const cacheKey = "alwaysend-models";
 type Cache = { providers: ServerProvider[]; hidden: string[] };
 let lastProviders: ServerProvider[] = [];
 

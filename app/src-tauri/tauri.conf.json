@@ -3,10 +3,10 @@
   "productName": "NabuCode",
   "mainBinaryName": "NabuCode",
   "identifier": "dev.nabu.everyend",
-  "version": "0.1.4-nightly.261213",
+  "version": "0.1.4-nightly.261216",
   "build": {
     "beforeDevCommand": "npm run dev",
-    "devUrl": "http://localhost:1431",
+    "devUrl": "http://localhost:1437",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../build/ui"
   },

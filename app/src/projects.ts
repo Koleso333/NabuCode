@@ -8,7 +8,7 @@ import type { Project } from "./data";
 const [serverProjects, setServerProjects] = createSignal<Project[]>([]);
 export { serverProjects };
 
-export const samePath = (a: string, b: string) => serverPath(a).toLowerCase() === serverPath(b).toLowerCase();
+export const samePath = (a: string, b: string) => serverPath(a).replace(/\/+$/, "").toLowerCase() === serverPath(b).replace(/\/+$/, "").toLowerCase();
 
 const toProject = (project: WireProject): Project => ({ path: project.path, name: project.name, branch: project.branch ?? "" });
 const show = (list: WireProject[]) => setServerProjects(list.map(toProject));
@@ -28,7 +28,7 @@ export const switchBranch = (directory: string, branch: string) => request("gitS
 
 // Projects added before the list moved to the server go there once
 async function moveLocalProjects() {
-  const key = "everyend-projects";
+  const key = "alwaysend-projects";
   let saved: { path?: unknown; name?: unknown }[] = [];
   try { saved = JSON.parse(localStorage.getItem(key) || "[]"); } catch { /* unreadable: nothing to move */ }
   for (const item of Array.isArray(saved) ? saved : []) {

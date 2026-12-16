@@ -39,7 +39,7 @@ fn mark_ignored(directory: &str, path: &str, entries: &mut [FileEntry]) {
     let relative = |name: &str| if path.is_empty() { name.to_owned() } else { format!("{path}/{name}") };
     for batch in entries.chunks_mut(IGNORE_BATCH) {
         let paths: Vec<String> = batch.iter().map(|entry| relative(&entry.name)).collect();
-        let mut args = vec!["check-ignore", "--"];
+        let mut args = vec!["-c", "core.quotePath=false", "check-ignore", "--"];
         args.extend(paths.iter().map(String::as_str));
         let Ok(output) = git_output(directory, &args, &[0, 1]) else { return };
         let ignored: Vec<&str> = output.lines().map(|line| line.trim_end_matches('/')).collect();
@@ -77,19 +77,24 @@ pub fn changes(directory: &str) -> Result<Vec<GitChange>, String> {
 
 // Without HEAD (no commits yet) the counts are just left at zero
 fn line_counts(directory: &str, prefix: &str) -> HashMap<String, (usize, usize)> {
-    let Ok(output) = git_output(directory, &["-c", "core.quotePath=false", "--no-optional-locks", "diff", "HEAD", "--numstat", "--no-renames", "--", "."], &[0]) else {
+    let Ok(output) = git_output(directory, &["-c", "core.quotePath=false", "--no-optional-locks", "diff", "HEAD", "--numstat", "-z", "--find-renames", "--", "."], &[0]) else {
         return HashMap::new();
     };
-    output
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(3, '\t');
-            let added = parts.next()?.parse().unwrap_or(0);
-            let deleted = parts.next()?.parse().unwrap_or(0);
-            let path = parts.next()?;
-            Some((path.strip_prefix(prefix).unwrap_or(path).to_owned(), (added, deleted)))
-        })
-        .collect()
+    let mut fields = output.split('\0');
+    let mut counts = HashMap::new();
+    while let Some(line) = fields.next() {
+        let mut parts = line.splitn(3, '\t');
+        let Some(added) = parts.next() else { break };
+        let Some(deleted) = parts.next() else { break };
+        let Some(mut path) = parts.next() else { break };
+        if path.is_empty() {
+            fields.next();
+            let Some(new) = fields.next() else { break };
+            path = new;
+        }
+        counts.insert(path.strip_prefix(prefix).unwrap_or(path).to_owned(), (added.parse().unwrap_or(0), deleted.parse().unwrap_or(0)));
+    }
+    counts
 }
 
 /// Line counts of untracked files by size and change time, so a refresh only reads files that changed.
@@ -118,9 +123,19 @@ fn count_lines(bytes: &[u8]) -> usize {
 
 pub fn diff(directory: &str, path: &str) -> Result<String, String> {
     let file = inside(directory, path)?;
-    let tracked = git_output(directory, &["ls-files", "--error-unmatch", "--", path], &[0]).is_ok();
-    if tracked {
-        return git_output(directory, &["--no-optional-locks", "diff", "HEAD", "--no-color", "--", path], &[0]);
+    let names = git_output(directory, &["--no-optional-locks", "diff", "HEAD", "--name-status", "-z", "--relative", "--find-renames", "--", "."], &[0]).unwrap_or_default();
+    let mut fields = names.split('\0');
+    let mut args = vec!["--literal-pathspecs", "--no-optional-locks", "diff", "HEAD", "--no-color", "--find-renames", "--", path];
+    while let Some(status) = fields.next() {
+        let Some(old) = fields.next() else { break };
+        let new = if status.starts_with(['R', 'C']) { fields.next().unwrap_or(old) } else { old };
+        if new == path {
+            if old != new { args.push(old); }
+            return git_output(directory, &args, &[0]);
+        }
+    }
+    if git_output(directory, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", path], &[0]).is_ok() {
+        return Ok(String::new());
     }
     let text = small_text(&file).unwrap_or_default();
     Ok(TextDiff::from_lines("", &text).unified_diff().header(path, path).to_string())
@@ -158,6 +173,11 @@ impl FileWatchers {
         Self { watched: Mutex::default(), events }
     }
 
+    pub fn remove(&self, directory: &str) {
+        self.watched.lock().unwrap().retain(|(folder, _)| !same_folder(folder, directory));
+        LINE_COUNTS.lock().unwrap().retain(|file, _| !file.starts_with(directory));
+    }
+
     pub fn watch(&self, directory: &str) -> Result<(), String> {
         let mut watched = self.watched.lock().unwrap();
         if watched.iter().any(|(folder, _)| same_folder(folder, directory)) {
@@ -188,19 +208,43 @@ impl FileWatchers {
     }
 }
 
-// Inside .git only a moved HEAD or ref changes what the panel shows; the rest is git's own bookkeeping
+// Inside .git only a moved HEAD, index or ref changes what the panel shows; the rest is git's own bookkeeping
 fn matters(root: &Path, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(root) else { return true };
     let mut parts = relative.components().map(|part| part.as_os_str().to_string_lossy());
     if parts.next().as_deref() != Some(".git") {
         return true;
     }
-    matches!(parts.next().as_deref(), Some("HEAD" | "refs"))
+    matches!(parts.next().as_deref(), Some("HEAD" | "index" | "refs"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_rename_deletion_and_unicode_ignored_paths() {
+        let root = std::env::temp_dir().join(crate::sessions::id::ascending("git"));
+        std::fs::create_dir_all(&root).unwrap();
+        let directory = root.to_str().unwrap();
+        let git = |args: &[&str]| git_output(directory, args, &[0]).unwrap();
+        git(&["init", "-q"]);
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(root.join("тест.log"), "").unwrap();
+        std::fs::write(root.join("a.txt"), "red\ngreen\n").unwrap();
+        std::fs::write(root.join("b.txt"), "apple\n").unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "test"]);
+        git(&["mv", "a.txt", "moved.txt"]);
+        git(&["rm", "b.txt"]);
+        assert!(list(directory, "").unwrap().iter().any(|entry| entry.name == "тест.log" && entry.ignored));
+        let changes = changes(directory).unwrap();
+        let moved = changes.iter().find(|item| item.path == "moved.txt").unwrap();
+        assert_eq!((moved.additions, moved.deletions), (0, 0));
+        assert!(diff(directory, "moved.txt").unwrap().contains("rename from a.txt"));
+        assert!(diff(directory, "b.txt").unwrap().contains("-apple"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn paths_stay_inside_the_project() {
@@ -210,12 +254,12 @@ mod tests {
     }
 
     #[test]
-    fn only_head_and_refs_matter_inside_git() {
+    fn head_index_and_refs_matter_inside_git() {
         let root = Path::new("C:/project");
         assert!(matters(root, Path::new("C:/project/src/main.rs")));
         assert!(matters(root, Path::new("C:/project/.git/HEAD")));
         assert!(matters(root, Path::new("C:/project/.git/refs/heads/main")));
-        assert!(!matters(root, Path::new("C:/project/.git/index")));
+        assert!(matters(root, Path::new("C:/project/.git/index")));
         assert!(!matters(root, Path::new("C:/project/.git/objects/ab/cdef")));
     }
 }

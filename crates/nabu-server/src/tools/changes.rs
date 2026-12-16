@@ -18,7 +18,7 @@ impl Before {
         let mut paths: Vec<PathBuf> = Vec::new();
         let mut add = |path: Option<&str>| {
             let path = path.map(|p| resolve(directory, p));
-            if let Some(path) = path.filter(|p| !paths.contains(p)) {
+            if let Some(path) = path.filter(|p| !paths.iter().any(|old| old == p || same_file::is_same_file(old, p).unwrap_or(false))) {
                 paths.push(path);
             }
         };
@@ -53,7 +53,7 @@ impl Before {
         for (path, before) in &self.0 {
             let Some(after) = text(path) else { continue };
             let old = before.as_deref().unwrap_or_default();
-            if old == after {
+            if before.is_some() && old == after {
                 continue;
             }
             let name = shown(directory, path);

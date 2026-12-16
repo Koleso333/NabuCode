@@ -55,6 +55,7 @@ export const markOf = (part: { type: "skill"; name: string; at?: boolean } | { t
 
 /** Joins a piece list in front of another, a paragraph apart. */
 export function prepend(first: Piece[], rest: Piece[]): Piece[] {
+  if (!hasContent(first)) return rest;
   if (!hasContent(rest)) return first;
   return [...first, "\n\n", ...rest];
 }

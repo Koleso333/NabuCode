@@ -28,12 +28,9 @@ export const ru = {
     loading: "Загрузка...",
   },
   window: {
-    menu: "Меню",
     sidebar: "Боковая панель",
     newChat: "Новый чат",
-    search: "Поиск",
     openProjectFolder: "Открыть папку проекта",
-    fileManager: "Файловый менеджер",
     browser: "Браузер",
     terminal: "Терминал",
     fileTree: "Дерево файлов",
@@ -43,6 +40,7 @@ export const ru = {
     restore: "Восстановить",
   },
   sidebar: {
+    search: "Поиск",
     newChat: "Новый чат",
     settings: "Настройки",
     projects: "Проекты",
@@ -99,6 +97,7 @@ export const ru = {
     unsupported: "Нет поддержки",
   },
   selector: {
+    more: "Ещё",
     searchModels: "Поиск моделей",
     searchProjects: "Поиск проектов",
     searchBranches: "Поиск веток",
@@ -250,7 +249,7 @@ export const ru = {
       expandEdits: { title: "Раскрывать правки", description: "Показывать правки и записи файлов в ленте раскрытыми" },
       progressBar: { title: "Полоска прогресса", description: "Анимированная полоска сверху, пока агент работает" },
       effortPicker: { title: "Выбор усилия", description: "Как выбирать уровень усилия модели" },
-      effortPickers: { slider: "Ползунок", buttons: "Кнопки" },
+      effortPickers: { list: "Список", slider: "Ползунок", buttons: "Кнопки" },
       markStyle: { title: "Вид меток", description: "Как выделять скиллы и команды в поле ввода" },
       markStyles: { classic: "Классический", difference: "Difference" },
       notifications: "Уведомления",
@@ -383,6 +382,10 @@ export const ru = {
       } as Record<string, string>,
       custom: { title: "Свой провайдер", note: "Провайдер с API как у OpenAI, Anthropic и других, по адресу" },
       customPage: {
+        discardTitle: "Сбросить изменения?",
+        discardNote: "При возврате к списку провайдеров несохранённые изменения пропадут.",
+        discard: "Сбросить",
+        continueEditing: "Продолжить редактирование",
         newTitle: "Новый провайдер",
         connection: "Подключение",
         kind: "Вид настройки",

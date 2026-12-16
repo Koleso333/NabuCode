@@ -77,66 +77,8 @@ pub async fn render(url: &str) -> Result<(String, bool), String> {
 pub(super) fn installed() -> Option<PathBuf> {
     shell_path()
         .into_iter()
-        .chain(system_browsers())
+        .chain(nabu_route::cdp::system())
         .find(|p| p.is_file())
-}
-
-/// A Chromium-based browser of the user, never the downloaded headless one.
-pub(crate) fn system() -> Option<PathBuf> {
-    system_browsers().into_iter().find(|p| p.is_file())
-}
-
-#[cfg(windows)]
-fn system_browsers() -> Vec<PathBuf> {
-    let roots = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].map(std::env::var_os);
-    let apps = [
-        "Google/Chrome/Application/chrome.exe",
-        "Microsoft/Edge/Application/msedge.exe",
-        "BraveSoftware/Brave-Browser/Application/brave.exe",
-        "Chromium/Application/chrome.exe",
-    ];
-    apps.iter()
-        .flat_map(|app| {
-            roots
-                .iter()
-                .flatten()
-                .map(move |root| Path::new(root).join(app))
-        })
-        .collect()
-}
-
-#[cfg(target_os = "macos")]
-fn system_browsers() -> Vec<PathBuf> {
-    let roots = [
-        Some(PathBuf::from("/Applications")),
-        dirs::home_dir().map(|h| h.join("Applications")),
-    ];
-    let apps = [
-        "Google Chrome.app/Contents/MacOS/Google Chrome",
-        "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        "Brave Browser.app/Contents/MacOS/Brave Browser",
-        "Chromium.app/Contents/MacOS/Chromium",
-    ];
-    apps.iter()
-        .flat_map(|app| roots.iter().flatten().map(move |root| root.join(app)))
-        .collect()
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn system_browsers() -> Vec<PathBuf> {
-    let names = [
-        "google-chrome",
-        "google-chrome-stable",
-        "chromium",
-        "chromium-browser",
-        "microsoft-edge",
-        "brave-browser",
-    ];
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    names
-        .iter()
-        .flat_map(|name| std::env::split_paths(&path).map(move |dir| dir.join(name)))
-        .collect()
 }
 
 /// Chrome for Testing's name for this system.

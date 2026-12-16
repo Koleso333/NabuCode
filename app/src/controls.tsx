@@ -1,6 +1,23 @@
-import { createSignal, onCleanup, onMount, Show, type JSX } from "solid-js";
+import { attachHover } from "./hover";
+import { createEffect, createSignal, untrack, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { tr } from "./i18n";
+
+// Оставляем содержимое до конца затухания, но сразу отключаем ввод.
+export function createPicker<T>(active: () => T | null) {
+  const [shown, setShown] = createSignal<T | null>(null);
+  createEffect(() => {
+    const next = active();
+    if (next !== null || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setShown(() => next);
+      return;
+    }
+    if (untrack(shown) === null) return;
+    const timer = window.setTimeout(() => setShown(null), 140);
+    onCleanup(() => clearTimeout(timer));
+  });
+  return shown;
+}
 
 export function Glyph(props: { name: string; size?: number; color?: string }) {
   const size = () => props.size ?? 18;
@@ -14,7 +31,13 @@ export function Press(props: {
   selected?: boolean; disabled?: boolean; title?: string; style?: JSX.CSSProperties; panelTrigger?: string;
   variant?: "primary"; onContextMenu?: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent>; onPointerEnter?: () => void;
 }) {
-  return <button type="button" class={`press ${props.class || ""}`} classList={{ selected: props.selected }}
+  let button!: HTMLButtonElement;
+  onMount(() => {
+    if (button.closest(".coder-menu") || !button.closest(".composer-area, .chat-sidebar, .picker")) return;
+    button.classList.add("animated-press");
+    onCleanup(attachHover(button));
+  });
+  return <button ref={button} type="button" class={`press ${props.class || ""}`} classList={{ selected: props.selected }}
     aria-label={props.label} title={props.title ?? props.label} disabled={props.disabled || !props.onClick}
     data-panel-trigger={props.panelTrigger} data-variant={props.variant} style={props.style} onClick={() => props.onClick?.()}
     onContextMenu={props.onContextMenu} onPointerEnter={() => props.onPointerEnter?.()}>{props.children}</button>;
@@ -39,11 +62,9 @@ export function SidebarRow(props: {
 }
 
 export function SearchField(props: { value: string; placeholder: string; onInput: (value: string) => void; onEnter?: () => void; inputRef?: (input: HTMLInputElement) => void; class?: string }) {
-  const [editing, setEditing] = createSignal(false);
   return <div class={`selector-search ${props.class ?? ""}`}><Glyph name="magnifying-glass" size={16} />
     <input ref={props.inputRef} type="search" aria-label={props.placeholder} placeholder={props.placeholder}
-      value={props.value} style={{ "caret-color": editing() ? "var(--strong)" : "transparent" }}
-      onClick={() => setEditing(true)} onInput={event => { setEditing(true); props.onInput(event.currentTarget.value); }}
+      value={props.value} onInput={event => props.onInput(event.currentTarget.value)}
       onKeyDown={event => { if (event.key === "Enter") props.onEnter?.(); }} />
   </div>;
 }
@@ -65,7 +86,7 @@ export function Ring(props: { fraction: number; size?: number; loading?: boolean
 // Call inside onMount: closes on outside click, Escape, outer scroll and resize
 export function closeOnOutside(menu: HTMLElement, trigger: HTMLElement | undefined, onClose: () => void) {
   const outside = (event: PointerEvent) => { if (!menu.contains(event.target as Node) && !trigger?.contains(event.target as Node)) onClose(); };
-  const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopImmediatePropagation(); onClose(); } };
+  const escape = (event: KeyboardEvent) => { if (!menu.inert && event.key === "Escape") { event.stopImmediatePropagation(); onClose(); } };
   const scroll = (event: Event) => { if (!menu.contains(event.target as Node)) onClose(); };
   window.addEventListener("pointerdown", outside, true);
   window.addEventListener("keydown", escape, true);

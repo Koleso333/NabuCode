@@ -420,12 +420,13 @@ export type Requests = {
   sessionGet: { params: { sessionID: string }; result: Session }
   sessionStatuses: { params: { directory: string }; result: Record<string, SessionStatus> }
   sessionMessages: { params: { sessionID: string }; result: MessageWithParts[] }
-  /** Up to `limit` messages before `before`, the newest ones without it. */
+  /** The newest messages before the cursor, extending the limit to include the first full turn. Unknown cursors fail. */
   sessionPage: { params: { sessionID: string; before?: string; limit: number }; result: MessagePage }
   /** Starts a turn, or queues the prompt while the session answers. */
   sessionPrompt: { params: Prompt; result: Done }
   /** Prompts waiting for the running turn, oldest first. */
   sessionQueue: { params: { sessionID: string }; result: Prompt[] }
+  sessionAccepted: { params: { sessionID: string; messageID: string }; result: boolean }
   sessionDequeue: { params: { sessionID: string; messageID: string }; result: Done }
   setCompaction: { params: CompactionSettings; result: Done }
   sessionCompact: { params: { sessionID: string; model: ModelRef; focus?: string }; result: Done }
@@ -519,6 +520,7 @@ export type NabuEvent =
   | { type: "sessionStatus"; directory: string; sessionID: string; status: SessionStatus }
   | { type: "messageUpdated"; directory: string; message: Message }
   /** The session's queued prompts after one was added, removed or delivered. */
+  | { type: "sessionWarning"; sessionID: string; message: string }
   | { type: "queueUpdated"; directory: string; sessionID: string; queue: Prompt[] }
   | { type: "partUpdated"; directory: string; part: Part }
   | { type: "partDelta"; directory: string; messageID: string; partID: string; field: "text"; delta: string }
@@ -526,6 +528,7 @@ export type NabuEvent =
   /** Answered, dismissed, or gone with its turn. */
   | { type: "questionClosed"; directory: string; sessionID: string; requestID: string }
   | { type: "terminalExited"; id: string }
+  | { type: "terminalCreated"; directory: string; terminal: TerminalInfo }
   | { type: "browserTabsChanged"; sessionID: string; tabs: BrowserTab[] }
   | { type: "projectsChanged"; projects: Project[] }
   | { type: "filesChanged"; directory: string }

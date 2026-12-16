@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use nabu_protocol::{Model, Part, Provider, Span, ToolState};
-use ncore::{CancelToken, RunStop};
+use nabu_route::{CancelToken, RunStop};
 use serde_json::{Value, json};
 
 use super::{CANCELLED, Turn, id};
@@ -52,7 +52,7 @@ pub(super) async fn play(turn: &mut Turn<'_>, cancel: CancelToken) -> RunStop {
 
 impl Player<'_, '_> {
     async fn wait(&self, ms: u64) -> Option<()> {
-        ncore::cancel::or_cancel(&self.cancel, tokio::time::sleep(Duration::from_millis(ms))).await
+        nabu_route::or_cancel(&self.cancel, tokio::time::sleep(Duration::from_millis(ms))).await
     }
 
     /// Streams `text` in small pieces, as a model would.

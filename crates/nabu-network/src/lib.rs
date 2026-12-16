@@ -1,6 +1,7 @@
 mod config;
 mod discovery;
 mod relay;
+pub use relay::serve as serve_proxy;
 
 pub use config::{Config, load as load_config, save as save_config};
 

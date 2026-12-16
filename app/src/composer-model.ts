@@ -10,8 +10,8 @@ import type { Model } from "./data";
  */
 type Choice = { provider: string; model: string; effort?: string; fast: boolean };
 
-const modelKey = "everyend-model";
-const effortsKey = "everyend-efforts";
+const modelKey = "alwaysend-model";
+const effortsKey = "alwaysend-efforts";
 
 function read<T>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; } catch { return fallback; }

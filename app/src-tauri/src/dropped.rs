@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn a_dropped_shortcut_becomes_its_target() {
-        let dir = std::env::temp_dir().join(format!("everyend-lnk-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("alwaysend-lnk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let app = dir.join("app.exe");
         std::fs::write(&app, b"MZ").unwrap();

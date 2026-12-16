@@ -8,7 +8,7 @@ export type FieldControl = { focus: () => void; element: () => HTMLDivElement };
 /** Where the caret types a mark: the sign and what follows it, started at the field's start or after a space. */
 type Trigger = { node: Text; start: number; end: number; wordEnd: number; sign: Mark["sign"]; query: string };
 
-const lineHeight = 20;
+const lineHeight = 21;
 // The list stands as far above the typed line as it stands above a one-line field
 const listGap = 14;
 
@@ -364,10 +364,15 @@ function MarkList(props: {
   function place() {
     const element = list.children[props.active] as HTMLElement | undefined;
     if (!element) return;
+    panel.style.left = Math.max(8, Math.min(innerWidth - panel.offsetWidth - 8, props.left)) + "px";
+    list.style.maxHeight = Math.max(26, Math.min(260, innerHeight - props.bottom - 16)) + "px";
     const rowTop = element.offsetTop - list.scrollTop;
     const top = Math.min(rowTop, panel.clientHeight - (description?.offsetHeight ?? 0));
     const shown = rowTop + element.offsetHeight > 0 && rowTop < list.clientHeight;
-    setRow({ top, right: panel.getBoundingClientRect().right + 306 <= innerWidth, shown });
+    const box = panel.getBoundingClientRect();
+    const right = innerWidth - box.right > box.left;
+    if (description) description.style.maxWidth = Math.max(0, Math.min(300, (right ? innerWidth - box.right : box.left) - 14)) + "px";
+    setRow({ top: Math.max(-box.top + 8, top), right, shown: shown && Math.max(innerWidth - box.right, box.left) > 80 });
   }
   // Wheel scrolling moves the choice to the row under the cursor, as hover would
   function scrolled() {
@@ -378,7 +383,7 @@ function MarkList(props: {
     }
     place();
   }
-  createEffect(on(() => [props.active, props.items], () => requestAnimationFrame(place)));
+  createEffect(on(() => [props.active, props.items, props.left, props.bottom], () => requestAnimationFrame(place)));
   return <div ref={panel} class="mark-list panel-frame" style={{ left: `${Math.max(8, props.left)}px`, bottom: `${props.bottom}px` }}
     onPointerDown={event => event.preventDefault()}>
     <div ref={element => { list = element; props.listRef(element); }} class="mark-rows" onScroll={scrolled}

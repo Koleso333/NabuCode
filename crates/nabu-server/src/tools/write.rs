@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ncore::core::ir::ToolDef;
+use nabu_route::ir::ToolDef;
 use serde_json::{Value, json};
 
 use super::{resolve, shown, str_arg};
@@ -68,6 +68,10 @@ impl TextFile {
             }
             _ => format!("cannot read {}: {e}", path.display()),
         })?;
+        Self::decode(path, bytes)
+    }
+
+    pub(super) fn decode(path: &Path, bytes: Vec<u8>) -> Result<Self, String> {
         let text = String::from_utf8(bytes)
             .map_err(|_| format!("{} is not a UTF-8 text file", path.display()))?;
         let bom = text.starts_with('\u{feff}');
@@ -80,6 +84,10 @@ impl TextFile {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        std::fs::write(path, self.encoded()).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
+
+    pub(super) fn encoded(&self) -> String {
         let mut out = if self.bom {
             "\u{feff}".to_owned()
         } else {
@@ -90,6 +98,6 @@ impl TextFile {
         } else {
             self.text.clone()
         };
-        std::fs::write(path, out).map_err(|e| format!("cannot write {}: {e}", path.display()))
+        out
     }
 }

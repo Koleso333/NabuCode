@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ncore::core::ir::{Block, Tool, ToolCall, ToolDef, ToolResult};
-use ncore::rt::{BoxFuture, boxed};
-use ncore::{CancelToken, Tools};
+use nabu_route::ir::{Block, Tool, ToolCall, ToolDef, ToolResult};
+use nabu_route::{BoxFuture, boxed};
+use nabu_route::{CancelToken, Tools};
 use serde_json::{Value, json};
 
 pub use agent::Ask;
@@ -12,7 +12,7 @@ pub mod browser_panel {
     pub use super::browse::{chrome_connected, chrome_link, clear_cache, clear_site_data, close_tab as close, go, history, open_tab as open, reload, send_events_to, stored, stream, tabs_of};
 }
 pub use jobs::Jobs;
-pub(crate) use browse::cdp::Chrome;
+
 
 use crate::sessions::{Interrupt, Sessions, Spawner};
 use crate::skills::Skill;
@@ -722,7 +722,7 @@ mod tests {
         std::fs::write(root.join("src/mixed.txt"), source).unwrap();
         let text = read::run(&root, &json!({"path": "src/mixed.txt", "outline": true})).unwrap();
         assert_eq!(
-            ncore::core::ir::plain_text(&text),
+            nabu_route::ir::plain_text(&text),
             "3\tpub struct A;\n5\timpl A {\n6\t    pub fn new() -> Self {\n11\tconst B: u8 = 1;\n\
 12\texport default async function c() {}\n13\tclass D:\n14\t    def e(self):\n(outline: 7 declarations in 14 lines)"
         );
@@ -754,7 +754,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            ncore::core::ir::plain_text(&text),
+            nabu_route::ir::plain_text(&text),
             "1\tfn main() {\n2\t    client.session\n--\n4\t}\n(file has 4 lines)"
         );
         assert!(read::run(&root, &json!({"path": "src/main.rs", "ranges": [[7, 9]]})).is_err());
@@ -764,7 +764,7 @@ mod tests {
     #[tokio::test]
     async fn read_returns_image_content() {
         use base64::{Engine, engine::general_purpose::STANDARD};
-        use ncore::core::ir::MediaSource;
+        use nabu_route::ir::MediaSource;
 
         let root = project("read-image");
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+b3ioAAAAASUVORK5CYII=";

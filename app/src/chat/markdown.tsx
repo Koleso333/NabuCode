@@ -41,7 +41,7 @@ function codeLanguages(tokens: Token[]) {
 
 function renderBlock(block: Block) {
   const highlighted = block.langs.length > 0 && block.langs.every(isLoaded);
-  const key = highlighted ? `h:${block.raw}` : block.raw;
+  const key = JSON.stringify([highlighted, block.tokens]);
   const cached = cache.get(key);
   if (cached !== undefined) return remember(key, cached);
   return remember(key, marked.parser(block.tokens));
@@ -65,14 +65,17 @@ export function Markdown(props: { text: string; live?: boolean; class?: string }
   const [tail, setTail] = createSignal("");
   let frozen: Block[] = [];
   let offset = 0;
+  let previous = "";
 
   createRenderEffect(() => {
-    const text = props.text;
+    const text = props.text.replace(/\r\n?/g, "\n");
     const live = !!props.live;
-    if (text.length < offset) {
+    if (!live || !text.startsWith(previous)) {
       frozen = [];
+      setBlocks([]);
       offset = 0;
     }
+    previous = text;
     const tokens = marked.lexer(text.slice(offset));
     const cut = live ? liveFrom(tokens) : tokens.length;
     if (cut > 0) {
@@ -95,7 +98,8 @@ export function Markdown(props: { text: string; live?: boolean; class?: string }
       if ((event.target as HTMLElement).closest("a")) event.preventDefault();
       return;
     }
-    void copyText(code.textContent ?? "").then(() => {
+    void copyText(code.textContent ?? "").then(copied => {
+      if (!copied) return;
       button.classList.add("copied");
       setTimeout(() => button.classList.remove("copied"), 2000);
     });

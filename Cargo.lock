@@ -1403,15 +1403,15 @@ dependencies = [
 
 [[package]]
 name = "nabu-protocol"
-version = "0.1.4-nightly.261213"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "nabu-server"
-version = "0.1.4-nightly.261213"
+name = "nabu-route"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1420,11 +1420,7 @@ dependencies = [
  "dirs",
  "futures-util",
  "getrandom 0.3.4",
- "globset",
- "htmd",
- "ignore",
  "nabu-network",
- "nabu-protocol",
  "ncore",
  "ncore-agentrouter-bp",
  "ncore-aistudio",
@@ -1437,19 +1433,44 @@ dependencies = [
  "ncore-tokio",
  "ncore-workbuddyacc",
  "ncore-zcodeacc",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-tungstenite",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nabu-server"
+version = "0.1.4-nightly.261216"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "dirs",
+ "futures-util",
+ "getrandom 0.3.4",
+ "globset",
+ "htmd",
+ "ignore",
+ "nabu-network",
+ "nabu-protocol",
+ "nabu-route",
  "notify",
  "percent-encoding",
  "portable-pty",
  "regex",
  "reqwest",
+ "same-file",
  "scraper",
  "serde",
  "serde_json",
  "sha2",
  "similar",
  "tokio",
- "tokio-tungstenite",
- "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -1483,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-agentrouter-bp"
-version = "0.1.4-nightly.261213"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "bytes",
  "futures",
@@ -1495,7 +1516,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-aistudio"
-version = "0.1.4-nightly.261213"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1512,7 +1533,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-antigravity"
-version = "0.1.4-nightly.261213"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1529,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-chatgptsub"
-version = "0.1.4-nightly.261213"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1546,7 +1567,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-claudeaccchat"
-version = "0.1.4-nightly.261213"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1561,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-claudesub"
-version = "0.1.4-nightly.261213"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1587,7 +1608,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-deepaiacc"
-version = "0.1.4-nightly.261213"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1602,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-grokacc"
-version = "0.1.4-nightly.261213"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1649,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-workbuddyacc"
-version = "0.1.4-nightly.261213"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -1668,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-zcodeacc"
-version = "0.1.4-nightly.261213"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",

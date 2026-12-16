@@ -198,7 +198,7 @@ function TurnView(props: { chat: Chat; turn: Accessor<Turn | undefined>; last: b
         const ownsMeta = () => !busy() && group()?.kind === "part" && group()?.items[0].part.id === lastText();
         return <GroupView group={group} busy={busy() && keys().at(-1) === key} meta={ownsMeta() ? meta() : undefined} interrupted={interrupted()} onOpen={props.onOpen} />;
       }}</For>
-      <Show when={busy() && !props.chat.ask}><div class="turn-status"><Shimmer text={stage()} active /></div></Show>
+      <Show when={busy() && !props.chat.ask}><div class="turn-status"><span class="status-spinner" aria-hidden="true"><i /><i /><i /></span><Shimmer text={stage()} active /></div></Show>
       <DiffSummary id={`diffs:${turn().user.id}`} tools={edits()} />
       <Show when={failed()}>{error => <div class="error-block">
         <div class="error-card">{error().message}</div>

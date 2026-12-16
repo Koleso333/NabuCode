@@ -1,5 +1,5 @@
 use nabu_protocol::{Event, Part, Question, QuestionRequest, QuestionTool};
-use ncore::CancelToken;
+use nabu_route::CancelToken;
 use serde_json::json;
 use tokio::sync::oneshot;
 
@@ -79,7 +79,7 @@ impl Sessions {
         let mut list: Vec<QuestionRequest> = state
             .questions
             .values()
-            .filter(|w| w.directory == directory)
+            .filter(|w| crate::projects::same_folder(&w.directory, directory))
             .map(|w| w.request.clone())
             .collect();
         list.sort_by(|a, b| a.id.cmp(&b.id));

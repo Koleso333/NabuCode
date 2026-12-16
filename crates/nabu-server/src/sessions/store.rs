@@ -15,6 +15,10 @@ const COPY_LIMIT: u64 = 100 * 1024 * 1024;
 pub struct Doc {
     pub session: Session,
     pub messages: Vec<MessageWithParts>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<nabu_protocol::Prompt>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub accepted: std::collections::HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact: Option<super::compact::Checkpoint>,
     /// The only tools the session may use; `None` means all.
@@ -101,15 +105,62 @@ impl Store {
         self.dir.join(format!("{}.waits", safe(id)))
     }
 
-    pub fn remove(&self, id: &str) {
-        // A temporary session has no file, but may have uploaded attachments
-        for removed in [std::fs::remove_file(self.path(id)), std::fs::remove_dir_all(self.attachments(id))] {
-            if let Err(e) = removed
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                eprintln!("[sessions] could not remove {id}: {e}");
+    pub fn remove_many(&self, ids: &[String]) -> std::io::Result<()> {
+        let mut staged = Vec::new();
+        for id in ids {
+            for path in [self.path(id), self.attachments(id)] {
+                let retired = path.with_extension(format!("removed-{}", super::id::ascending("tmp")));
+                match std::fs::rename(&path, &retired) {
+                    Ok(()) => staged.push((path, retired)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        for (path, retired) in staged.into_iter().rev() {
+                            std::fs::rename(retired, path)?;
+                        }
+                        return Err(error);
+                    }
+                }
             }
         }
+        for (_, retired) in staged {
+            let removed = if retired.is_dir() { std::fs::remove_dir_all(&retired) } else { std::fs::remove_file(&retired) };
+            if let Err(error) = removed { eprintln!("[sessions] cleanup {}: {error}", retired.display()); }
+        }
+        Ok(())
+    }
+
+    pub fn link_queue(&self, session: &str, mut prompts: Vec<nabu_protocol::Prompt>) -> Vec<nabu_protocol::Prompt> {
+        for part in prompts.iter_mut().flat_map(|prompt| &mut prompt.parts) {
+            if let nabu_protocol::PromptPart::File { url, .. } = part
+                && let Some(name) = url.strip_prefix(ATTACHMENT)
+            {
+                *url = format!("/file?session={}&name={name}", safe(session));
+            }
+        }
+        prompts
+    }
+
+    /// Points to attachments still used by a message, including tool results.
+    pub fn referenced(&self, doc: &Doc) -> std::collections::HashSet<String> {
+        let mut names = std::collections::HashSet::new();
+        let mut keep = |url: &str| {
+            if let Some(name) = url.strip_prefix(ATTACHMENT) {
+                names.insert(name.to_owned());
+            }
+        };
+        for part in doc.messages.iter().flat_map(|m| &m.parts) {
+            match part {
+                Part::File(file) => keep(&file.url),
+                Part::Tool(tool) => if let ToolState::Completed { attachments, .. } = &tool.state {
+                    for file in attachments { keep(&file.url); }
+                },
+                _ => {}
+            }
+        }
+        for part in doc.queue.iter().flat_map(|p| &p.parts) {
+            if let nabu_protocol::PromptPart::File { url, .. } = part { keep(url); }
+        }
+        names
     }
 
     /// Points the kept files to the `/file` link, for the clients.
@@ -139,11 +190,12 @@ impl Store {
     }
 
     /// The session's file and attachments, by their names inside the sessions folder.
-    pub fn files_of(&self, id: &str) -> Vec<(String, PathBuf)> {
-        let mut files = vec![(format!("{}.json", safe(id)), self.path(id))];
-        if let Ok(items) = std::fs::read_dir(self.attachments(id)) {
-            for item in items.flatten().filter(|item| item.path().is_file()) {
-                files.push((format!("{}/{}", safe(id), item.file_name().to_string_lossy()), item.path()));
+    pub fn files_of(&self, doc: &Doc) -> Vec<(String, PathBuf)> {
+        let id = &doc.session.id;
+        let mut files = Vec::new();
+        for name in self.referenced(doc) {
+            if let Some(path) = self.attachment(id, &name) {
+                files.push((format!("{}/{}", safe(id), name), path));
             }
         }
         files
@@ -253,7 +305,7 @@ mod tests {
         AssistantMessage, Completed, Created, Message, ModelRef, SessionTime, Span, ToolPart,
         UserMessage,
     };
-    use ncore::core::ir::{Block, MediaSource};
+    use nabu_route::ir::{Block, MediaSource};
     use serde_json::json;
 
     #[test]
@@ -347,6 +399,8 @@ mod tests {
                 },
             ],
             compact: None,
+            queue: Vec::new(),
+            accepted: Default::default(),
             chrome: None,
             tools: None,
         };
@@ -380,7 +434,7 @@ mod tests {
                     && matches!(&media.source, MediaSource::Base64(data) if *data == STANDARD.encode(b"png bytes"))
         ));
 
-        store.remove("ses_1");
+        store.remove_many(&["ses_1".into()]).unwrap();
         assert!(!dir.join("ses_1").exists() && !dir.join("ses_1.json").exists());
         let _ = std::fs::remove_dir(&dir);
     }

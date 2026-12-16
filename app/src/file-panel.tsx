@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, createSignal, on, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show } from "solid-js";
 import type { FileEntry, GitChange } from "@nabu/protocol";
 import { ContextMenu, Glyph, IconButton, MenuItem, Press, Ring } from "./controls";
 import { VirtualList } from "./virtual-list";
@@ -6,10 +6,12 @@ import { tr } from "./i18n";
 import { iconOf } from "./attachments";
 import { Scrollbar } from "./scrollbar";
 import { localServer, request } from "./server";
+import { toMessage } from "./chat/remote";
+import { showFailure } from "./errors";
 import { Diff, DiffCounts } from "./chat/diff";
 import { changedFiles } from "./chat/parts";
 import type { Message } from "./chat/model";
-import { childPath, collapseAll, fileTree, fullPath, nativePath, openInEditor, revealInExplorer, showFiles, toggleFolder } from "./files";
+import { childPath, collapseAll, fileTree, fullPath, nativePath, openInEditor, revealInExplorer, refreshFiles, showFiles, toggleFolder } from "./files";
 
 export type FilesTab = "changes" | "files";
 export type ChangesSource = "git" | "session";
@@ -45,10 +47,12 @@ function sessionChanges(messages: Message[]) {
 
 export function FilePanel(props: {
   directory: string; tab: FilesTab; onTab: (tab: FilesTab) => void; width: number; bottom: number; right: number;
-  onWidth: (width: number) => void; messages?: Message[]; onExpand: (diff: OpenedDiff) => void;
+  onOpenFolder: () => void;
+  onWidth: (width: number) => void; sessionId?: string; messages?: Message[]; onExpand: (diff: OpenedDiff) => void;
 }) {
   const text = () => tr().files;
-  const [source, setSource] = createSignal<ChangesSource>("git");
+  const [selectedSource, setSource] = createSignal<ChangesSource>("git");
+  const source = () => props.sessionId ? selectedSource() : "git";
   const [menu, setMenu] = createSignal<{ x: number; y: number; path: string; dir?: boolean; deleted?: boolean } | null>(null);
   const [more, setMore] = createSignal<{ x: number; y: number } | null>(null);
   // Paths, so a card stays open when git reports the file again
@@ -56,11 +60,28 @@ export function FilePanel(props: {
   let list!: HTMLDivElement;
   // The path as a value: a new project object with the same path is no project change
   const directory = createMemo(() => props.directory);
-  createEffect(() => void showFiles(directory()));
+  createEffect(on(directory, path => onCleanup(showFiles(path))));
 
   const tree = () => fileTree(directory());
   const gitChanges = createMemo((): Change[] => tree()?.changes ?? []);
-  const changes = createMemo(() => source() === "git" ? gitChanges() : sessionChanges(props.messages ?? []));
+  const [history, { refetch }] = createResource(() => {
+    const id = props.sessionId;
+    if (!id || source() !== "session" || props.tab !== "changes") return false;
+    const tail = props.messages?.at(-1);
+    return { id, last: tail?.id, completed: tail?.completed };
+  }, async ({ id }) => {
+    try {
+      const messages = await request("sessionMessages", { sessionID: id });
+      return { id, messages: messages.map(toMessage) };
+    } catch (error) { return { id, messages: [], error: String(error) }; }
+  });
+  const changes = createMemo(() => {
+    if (source() === "git") return gitChanges();
+    const snapshot = history();
+    const all = new Map((snapshot?.id === props.sessionId ? snapshot?.messages : [])?.map(message => [message.id, message]));
+    for (const message of props.messages ?? []) all.set(message.id, message);
+    return sessionChanges([...all.values()]);
+  });
   const changeOf = createMemo(() => new Map(gitChanges().map(change => [change.path, change])));
   const changedFolders = createMemo(() => {
     const folders = new Set<string>();
@@ -96,7 +117,12 @@ export function FilePanel(props: {
     knownRows = fresh;
     return rows;
   });
-  const loading = () => props.tab === "files" ? !tree()?.folders[""] : source() === "git" && !tree()?.ready;
+  const retry = () => {
+    if (props.tab === "changes" && source() === "session") void refetch();
+    else refreshFiles(directory());
+  };
+  const failure = () => props.tab === "files" ? tree()?.folderError : source() === "git" ? tree()?.gitError : history()?.error;
+  const loading = () => props.tab === "files" ? !tree()?.folders[""] : source() === "git" ? !tree()?.ready : history.loading;
   createEffect(on([() => props.tab, source, directory], () => { list.scrollTop = 0; }, { defer: true }));
 
   const full = (path: string) => fullPath(props.directory, path);
@@ -141,9 +167,11 @@ export function FilePanel(props: {
   function ChangeRow(row: { change: Change }) {
     const open = () => expanded().has(row.change.path);
     const toggle = () => setExpanded(paths => { const next = new Set(paths); if (!next.delete(row.change.path)) next.add(row.change.path); return next; });
-    // Asked again when git reports new counts, so an open diff follows the file
-    const [patch] = createResource(() => open() && [row.change.path, row.change.additions, row.change.deletions] as const,
-      ([path]) => row.change.patch ?? request("gitDiff", { directory: props.directory, path }));
+    const [patch] = createResource(() => open() && [row.change.path, row.change.patch, tree()?.revision, directory()] as const,
+      ([path, patch, , directory]) => patch ?? request("gitDiff", { directory, path }).catch(error => {
+        showFailure(error);
+        return "";
+      }));
     const color = () => statusColor[row.change.status];
     return <>
       <Press label={row.change.path} class="file-row change-row" selected={open()} onClick={toggle}
@@ -155,7 +183,7 @@ export function FilePanel(props: {
       <Show when={open() && patch.loading}><div class="diff-card file-loading"><Ring fraction={.68} size={16} loading /></div></Show>
       <Show when={open() && !patch.loading && patch() !== undefined}>
         <div class="diff-card">
-          <Show when={patch()!.includes("@@")} fallback={<div class="diff-card-empty">{text().binary}</div>}><Diff patch={patch()!} path={row.change.path} limit={CARD_LINES} /></Show>
+          <Show when={patch()!.includes("@@")} fallback={<div class="diff-card-empty">{patch()!.includes("rename from ") ? patch()!.split("\n").filter(line => line.startsWith("rename ")).join(" → ") : text().binary}</div>}><Diff patch={patch()!} path={row.change.path} limit={CARD_LINES} /></Show>
           <IconButton name="expand" label={text().expand} size={15} width={23} class="diff-card-expand"
             onClick={() => props.onExpand({ path: row.change.path, patch: patch()!, change: row.change })} />
         </div>
@@ -167,16 +195,20 @@ export function FilePanel(props: {
     <div class="files-panel-resize" onPointerDown={resize} />
     <div class="files-panel-head">
       <Press label={text().changes} class="file-tab" selected={props.tab === "changes"} onClick={() => props.onTab("changes")}>
-        {text().changes}<Show when={gitChanges().length}><span class="file-tab-count">{gitChanges().length}</span></Show>
+        <span class="truncate">{text().changes}</span>
+        <Show when={gitChanges().length}><span class="file-tab-count">{gitChanges().length}</span></Show>
       </Press>
-      <Press label={text().all} class="file-tab" selected={props.tab === "files"} onClick={() => props.onTab("files")}>{text().all}</Press>
+      <Press label={text().all} class="file-tab" selected={props.tab === "files"} onClick={() => props.onTab("files")}>
+        <span class="truncate">{text().all}</span>
+      </Press>
       <span class="files-panel-space" />
       <Show when={props.tab === "files"}>
-        <IconButton name="dots-vertical" label={text().more} size={15} width={23} class="files-panel-more" selected={!!more()}
+        <IconButton name="explorer" label={tr().window.openProjectFolder} size={15} width={23} onClick={props.onOpenFolder} />
+        <IconButton name="dots-vertical" label={text().more} size={15} width={23} selected={!!more()}
           onClick={() => { const box = list.getBoundingClientRect(); setMore({ x: box.right - 4, y: box.top }); }} />
       </Show>
     </div>
-    <Show when={props.tab === "changes"}>
+    <Show when={props.tab === "changes" && props.sessionId}>
       <div class="file-switch">
         <Press label={text().git} selected={source() === "git"} onClick={() => setSource("git")}>{text().git}</Press>
         <Press label={text().session} selected={source() === "session"} onClick={() => setSource("session")}>{text().session}</Press>
@@ -184,6 +216,10 @@ export function FilePanel(props: {
     </Show>
     <div class="file-list-frame">
       <div ref={list} class="files-scroller">
+        <Show when={!failure()} fallback={<div class="file-error" role="alert">
+          <span>{failure()}</span>
+          <Press class="settings-button" label={tr().server.retry} onClick={retry}>{tr().server.retry}</Press>
+        </div>}>
         <Show when={!loading()} fallback={<div class="file-loading"><Ring fraction={.68} size={16} loading /></div>}>
           <Show when={props.tab === "files"}>
             <Show when={treeRows().length} fallback={<div class="file-empty centered">{text().empty}</div>}>
@@ -195,6 +231,7 @@ export function FilePanel(props: {
               <VirtualList items={changes()} key={change => change.path} rowHeight={ROW_HEIGHT} scroller={() => list}>{change => <ChangeRow change={change} />}</VirtualList>
             </Show>
           </Show>
+        </Show>
         </Show>
       </div>
       <Scrollbar target={() => list} class="file-scroll" />

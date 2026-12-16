@@ -1,10 +1,10 @@
-import { createEffect, createSignal, For, on, Show } from "solid-js";
+import { createMemo, createEffect, createSignal, For, on, Show } from "solid-js";
 import type { BrowserTab } from "@nabu/protocol";
 import { tr } from "./i18n";
 import { ContextMenu, Glyph, IconButton, MenuItem, Ring } from "./controls";
 import { showFailure } from "./errors";
 import { request } from "./server";
-import { activeBrowserTab, browserTabsOf, closeBrowserTab, openBrowserTab, searchEngines, showBrowserTab } from "./browsers";
+import { openingBrowser, activeBrowserTab, browserTabsOf, closeBrowserTab, openBrowserTab, searchEngines, showBrowserTab } from "./browsers";
 import { preferences } from "./preferences";
 import { browserView } from "./browser-view";
 
@@ -19,7 +19,8 @@ export function BrowserPanel(props: { session: string | null; width: number; bot
   let bar!: HTMLDivElement;
   let address: HTMLInputElement | undefined;
 
-  createEffect(on(() => active()?.id, id => {
+  const activeId = createMemo(() => active()?.id);
+  createEffect(on(activeId, id => {
     setEditing(false);
     if (!id) return screen.replaceChildren();
     browserView(id).show(screen);
@@ -40,7 +41,11 @@ export function BrowserPanel(props: { session: string | null; width: number; bot
   };
   const run = (work: (id: string) => Promise<unknown>) => { const id = active()?.id; if (id) void work(id).catch(showFailure); };
 
+  let initialAddress = "";
   function edit() {
+    const tab = active();
+    if (!tab) return;
+    initialAddress = shownUrl(tab);
     setEditing(true);
     requestAnimationFrame(() => { address?.focus(); address?.select(); });
   }
@@ -73,7 +78,7 @@ export function BrowserPanel(props: { session: string | null; width: number; bot
         <button type="button" class="browser-tab-close" aria-label={text().close} title={text().close}
           onClick={event => { event.stopPropagation(); close(item.id); }}><Glyph name="close" size={11} /></button>
       </div>}</For></div>
-      <Show when={props.session}><IconButton name="plus" label={text().newTab} size={17} width={23} onClick={add} /></Show>
+      <Show when={props.session && openingBrowser(props.session)} fallback={<Show when={props.session}><IconButton name="plus" label={text().newTab} size={17} width={23} onClick={add} /></Show>}><Ring fraction={.68} size={16} loading /></Show>
       <span class="files-panel-space" />
       <Show when={list().length}>
         <IconButton name="dots-vertical" label={text().more} size={15} width={23} class="browser-more" selected={!!menu()}
@@ -88,7 +93,7 @@ export function BrowserPanel(props: { session: string | null; width: number; bot
       <IconButton name="arrow-right" label={text().forward} size={16} width={25} onClick={() => run(id => request("browserHistory", { id, step: 1 }))} />
       <IconButton name="reload" label={text().reload} size={16} width={25} onClick={() => run(id => request("browserReload", { id }))} />
       <Show when={editing()} fallback={<div class="browser-address" onClick={edit}><Address url={shownUrl(tab())} /></div>}>
-        <input ref={address} class="browser-address browser-address-input" aria-label={text().address} value={shownUrl(tab())} spellcheck={false}
+        <input ref={address} class="browser-address browser-address-input" aria-label={text().address} value={initialAddress} spellcheck={false}
           onKeyDown={event => {
             if (event.key === "Enter") go(event.currentTarget.value);
             if (event.key === "Escape") setEditing(false);

@@ -1,3 +1,4 @@
+use crate::route::Convert;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,20 +9,20 @@ use nabu_protocol::{
     MessageWithParts, ModelRef, Part, RetryPart, SessionStatus, Span, TextPart, Tokens, ToolPart, ToolState,
     UserMessage,
 };
-use ncore::core::ir::{
+use nabu_route::ir::{
     self, Block, BlockStart, Delta, Media, MediaSource, ReasoningCfg, Role, StopReason,
     StreamEvent, Thinking, ToolCall, ToolResult,
 };
-use ncore::rt::{BoxFuture, boxed};
-use ncore::{
-    Agent, AgentHook, CachePolicy, CancelToken, Error, LoopEvent, RunOptions, RunStop, Tools, Usage,
+#[cfg(test)]
+use nabu_route::{BoxFuture, boxed};
+use nabu_route::{
+    CancelToken, Error, LoopEvent, RunStop, Tools, Usage,
 };
-use ncore_tokio::TokioClock;
 use serde_json::Value;
 
 use super::store::{base64_of, local_path};
 use super::{Interrupt, Sessions, Spawner, compact, id};
-use crate::api_keys::agentrouter_upstream_busy;
+use nabu_route::{retry_delay, needs_portable_history, preserves_reasoning};
 use crate::prompt;
 use crate::skills;
 use crate::tools::{Jobs, Toolbox};
@@ -71,7 +72,7 @@ pub async fn reply(
                 stop
             }
             Err(error) => {
-                if matches!(user.model.provider_id.as_str(), "agentrouter" | "gemini" | "claudeaccchat") {
+                if nabu_route::keep_failover_error(&user.model.provider_id) {
                     failover_error = Some(error);
                 }
                 continue;
@@ -91,10 +92,10 @@ pub async fn reply(
         if turn.message.is_some() {
             break stop;
         }
-        let Some((delay, max)) = retry_delay(&user.model, &stop, retries) else {
+        let Some((delay, max)) = retry_delay(&user.model.provider_id, &stop, retries) else {
             break stop;
         };
-        portable_history |= agentrouter_resource_mismatch(&user.model, &stop);
+        portable_history |= needs_portable_history(&user.model.provider_id, &stop);
         retries = retries.saturating_add(1);
         let cancel = interrupt.next_run();
         if !interrupt.guard(wait_retry(&mut turn, (retries, max), &stop, delay, &cancel)).await {
@@ -140,72 +141,8 @@ pub(super) fn context_parts(sessions: &Arc<Sessions>, directory: &str, user: &Us
         model: user.model.clone(),
         limit: sessions
             .models
-            .session_limits(&user.session_id, &user.model)
+            .session_limits(&user.session_id, &user.model.convert())
             .map_or(0, |(context, _)| context),
-    }
-}
-
-/// Default pauses before retrying a failed request.
-const RETRY_DELAYS: [u64; 6] = [1, 2, 5, 10, 10, 30];
-
-/// The pause before the next attempt and how many attempts there are, None when unlimited.
-fn retry_delay(model: &ModelRef, stop: &RunStop, retries: u32) -> Option<(u64, Option<u32>)> {
-    // DeepAI may bill a failed request, so only its 409 comes back: the chat's request cut a moment ago still holds the session
-    if model.provider_id == "deepai-account" {
-        let busy = matches!(stop, RunStop::Failed(Error::Provider(e)) if e.status == Some(409));
-        return (busy && retries < 3).then_some((2, Some(3)));
-    }
-    let transient = match stop {
-        RunStop::Failed(Error::Provider(e))
-            if agentrouter_resource_mismatch(model, stop)
-                || (model.provider_id == "agentrouter"
-                    && agentrouter_upstream_busy(&e.message)) =>
-        {
-            return Some((if retries < 5 { 1 } else { 5 }, None));
-        }
-        RunStop::Failed(Error::Provider(e)) => e.kind.is_transient(),
-        RunStop::Failed(Error::Transport(_)) => true,
-        _ => false,
-    };
-    let delay = RETRY_DELAYS.get(retries as usize).copied().filter(|_| transient)?;
-    Some((delay, Some(RETRY_DELAYS.len() as u32)))
-}
-
-fn agentrouter_resource_mismatch(model: &ModelRef, stop: &RunStop) -> bool {
-    let RunStop::Failed(Error::Provider(error)) = stop else {
-        return false;
-    };
-    model.provider_id == "agentrouter"
-        && error
-            .message
-            .split_once("The requested item was created under a different ")
-            .is_some_and(|(_, resource)| {
-                resource.starts_with("Azure OpenAI resource.")
-                    || resource.starts_with("*** OpenAI resource.")
-            })
-}
-
-struct PortableAgentRouterHistory;
-
-impl AgentHook for PortableAgentRouterHistory {
-    fn before_step<'a>(
-        &'a self,
-        _step: u32,
-        request: &'a mut ir::Request,
-    ) -> BoxFuture<'a, Result<(), String>> {
-        // Tool results refer to call_id. The separate Responses item id belongs to Azure.
-        request.messages.retain_mut(|message| {
-            message.content.retain_mut(|block| match block {
-                Block::Thinking(_) | Block::Opaque(_) => false,
-                Block::ToolCall(call) => {
-                    call.sig = None;
-                    true
-                }
-                _ => true,
-            });
-            !message.content.is_empty()
-        });
-        boxed(async { Ok(()) })
     }
 }
 
@@ -230,7 +167,7 @@ async fn wait_retry(
     };
     sessions.set_status(directory, &user.session_id, status);
     let waited =
-        ncore::cancel::or_cancel(cancel, tokio::time::sleep(Duration::from_secs(delay)))
+        nabu_route::or_cancel(cancel, tokio::time::sleep(Duration::from_secs(delay)))
             .await
             .is_some();
     sessions.set_status(
@@ -261,23 +198,15 @@ async fn run(
     cancel: &CancelToken,
     turn: &mut Turn<'_>,
     portable_history: bool,
-) -> Result<Option<RunStop>, ncore::core::ProviderError> {
+) -> Result<Option<RunStop>, nabu_route::ProviderError> {
     let size = compact::estimate(&request) + compact::tool_tokens(&toolbox.definitions());
+    let target = model.convert();
     let route = match sessions
         .models
-        .route_sized(&turn.user.session_id, model, &mut request, size)
+        .route_sized(&turn.user.session_id, &target, &mut request, size)
     {
         Ok(route) => route,
         Err(e) => return Ok(Some(RunStop::Failed(Error::Config(e)))),
-    };
-    let mut generate = route.options.clone();
-    generate.cache.get_or_insert_with(CachePolicy::default);
-    let options = RunOptions {
-        generate,
-        cancel: cancel.clone(),
-        restart_streams: false,
-        max_steps: 1000,
-        ..RunOptions::default()
     };
     let hook = Arc::new(compact::BeforeStep::new(
         sessions.clone(),
@@ -286,41 +215,27 @@ async fn run(
         route.account.clone(),
         cancel.clone(),
     ));
-    let agent = Agent::new(&sessions.models.core, &route.endpoint, Arc::new(TokioClock))
-        .tools(toolbox)
-        .hook(hook.clone());
-    let agent = if portable_history {
-        agent.hook(Arc::new(PortableAgentRouterHistory))
-    } else {
-        agent
-    };
-    let mut events = agent.run(request, options);
+    let agent = sessions.models.agent(&route, toolbox, hook.clone(), portable_history);
+    let mut events = agent.run(request, cancel);
     while let Some(event) = events.next().await {
         let LoopEvent::Done(mut out) = event else {
             turn.event(event);
             continue;
         };
-        // Record Gemini's model-specific refusal even if an earlier step already streamed.
-        if let (RunStop::Failed(Error::Provider(e)), Some(account)) = (&mut out.stop, &route.account)
-            && !model.fast
-            && (matches!(model.provider_id.as_str(), "gemini" | "claudeaccchat") || turn.message.is_none())
-            && sessions.models.limited(model, account, e)
-            && (turn.message.is_none() || model.provider_id == "claudeaccchat")
-        {
-            let error = e.clone();
+        if let Some(error) = sessions.models.failover(&target, &route, &mut out.stop, turn.message.is_some()) {
             drop(events);
             if turn.message.is_some() {
                 turn.finish(None);
             }
-            sessions.models.finish_route(model, &route).await;
+            sessions.models.finish_route(&target, &route).await;
             return Err(error);
         }
         drop(events);
-        sessions.models.finish_route(model, &route).await;
+        sessions.models.finish_route(&target, &route).await;
         return Ok((!hook.moving()).then_some(out.stop));
     }
     drop(events);
-    sessions.models.finish_route(model, &route).await;
+    sessions.models.finish_route(&target, &route).await;
     Ok(Some(RunStop::Cancelled))
 }
 
@@ -338,7 +253,7 @@ fn request(
         ..ReasoningCfg::default()
     });
     let system = prompt::system(&prompt::Context {
-        model_name: &sessions.models.name(&user.model),
+        model_name: &sessions.models.name(&user.model.convert()),
         model_id: &user.model.model_id,
         directory: Path::new(directory),
         subagent,
@@ -375,7 +290,7 @@ pub(super) fn append_history(
                 after_empty_error = false;
             }
             Message::Assistant(info) => {
-                let preserve_reasoning = preserves_reasoning(model, &info.provider_id);
+                let preserve_reasoning = preserves_reasoning(&model.provider_id, &info.provider_id);
                 let (mut blocks, results) = assistant_blocks(&m.parts, preserve_reasoning, attachments);
                 if m.parts.iter().all(|part| matches!(part, Part::Retry(_)))
                     && let Some(error) = &info.error
@@ -394,9 +309,6 @@ pub(super) fn append_history(
     }
 }
 
-fn preserves_reasoning(model: &ModelRef, provider: &str) -> bool {
-    model.provider_id == provider && matches!(provider, "workbuddy-account" | "deepai-account")
-}
 
 /// Deferred tools loaded by earlier `tools` calls of the session.
 fn loaded_tools(history: &[MessageWithParts]) -> Vec<String> {
@@ -1071,12 +983,10 @@ fn error_of(error: Error) -> MessageError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api_keys::{ApiKeyAccounts, KeyProvider};
-    use crate::models::Models;
     use nabu_protocol::{Prompt, PromptPart};
-    use ncore::core::ErrorKind;
-    use ncore::{Core, HttpRequest, HttpResponse, Transport, TransportError};
-    use ncore_tokio::HyperTransport;
+    use nabu_route::testing::ErrorKind;
+    use nabu_route::testing::{HttpRequest, HttpResponse, Transport, TransportError};
+    use nabu_route::testing::HyperTransport;
     use serde_json::json;
     use std::sync::Mutex;
     use tokio::sync::broadcast;
@@ -1203,39 +1113,11 @@ mod tests {
 
     /// Sessions whose only provider is AgentRouter, answered by `mock`.
     async fn sessions_over<T: Transport + 'static>(root: &Path, mock: Arc<T>, events: broadcast::Sender<Event>) -> Arc<Sessions> {
-        let router = ApiKeyAccounts::load(
-            KeyProvider::AgentRouter,
-            &root,
-            mock.clone(),
-            events.clone(),
+        let router = nabu_route::Router::with_transport(
+            root, Arc::new(HyperTransport::new()), mock, Some(test_model::provider().convert()), |_| {},
         );
-        router.add(vec!["fake-key".into()]).unwrap();
-        router.check_all().await;
-        let net = Arc::new(HyperTransport::new());
-        let models = Models::new(
-            Core::builder(mock.clone()).build(),
-            crate::antigravity::Accounts::load(
-                root.join("antigravity-accounts.json"),
-                net.clone(),
-                events.clone(),
-            ),
-            crate::claude::ClaudeAccounts::load(&root, net.clone(), events.clone()),
-            crate::claudeaccchat::Accounts::load(&root, mock.clone(), events.clone()),
-            crate::chatgpt::ChatGptAccounts::load(&root, net.clone(), events.clone()),
-            crate::zcode::ZCodeAccounts::load(&root, net.clone(), events.clone()),
-            crate::workbuddy::WorkBuddyAccounts::load(&root, net.clone(), events.clone()),
-            crate::deepai::DeepAIAccounts::load(&root, net.clone(), events.clone()),
-            crate::grok::GrokAccounts::load(&root, net.clone(), events.clone()),
-            crate::aistudio::Accounts::load(&root, net.clone(), events.clone()),
-            router,
-            ApiKeyAccounts::load(KeyProvider::CoArena, &root, net.clone(), events.clone()),
-            ApiKeyAccounts::load(KeyProvider::Clauden, &root, net.clone(), events.clone()),
-            ApiKeyAccounts::load(KeyProvider::Gemini, &root, net.clone(), events.clone()),
-            ApiKeyAccounts::load(KeyProvider::NvidiaBuild, &root, net, events.clone()),
-            crate::custom_providers::CustomProviders::load(&root),
-            crate::providers::Switches::load(&root),
-        );
-        Sessions::load(root, Arc::new(models), events)
+        router.add_test_key().await;
+        Sessions::load(root, router.models, events)
     }
 
     #[tokio::test]
@@ -1600,11 +1482,15 @@ mod tests {
         sessions.prompt(prompt(vec![text("Hi")])).unwrap();
         idle(&mut received).await;
         // One short exchange: the summary can't make it smaller, the rest of the message still goes
-        let failed = sessions.send(prompt(vec![command(), text(" then look")])).await;
+        let original = prompt(vec![command(), text(" then look")]);
+        let failed = sessions.send(original.clone()).await;
         assert!(failed.is_err());
         idle(&mut received).await;
         idle(&mut received).await;
         assert_eq!(last_user(&sessions), ["then look"]);
+        assert!(sessions.accepted(&session.id, &original.message_id));
+        sessions.send(original).await.unwrap();
+        assert!(sessions.queue(&session.id).is_empty());
 
         // Stop and send from the queue: the compaction is cancelled, that is no error
         mock.hold.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1752,7 +1638,7 @@ mod tests {
 
         let toolbox = Toolbox::new(&root, Arc::default()).with_skills(sessions.skills(&root.to_string_lossy()));
         let listed = toolbox.definitions().into_iter().any(|d| match d {
-            ncore::core::ir::ToolDef::Function(t) => t.name == "skill" && t.description.unwrap_or_default().contains("- review: Reviews the diff"),
+            nabu_route::ir::ToolDef::Function(t) => t.name == "skill" && t.description.unwrap_or_default().contains("- review: Reviews the diff"),
             _ => false,
         });
         assert!(listed, "the skill tool lists the project's skills");
@@ -1887,6 +1773,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn persistence_failures_do_not_publish_changes_or_lose_the_queue() {
+        let root = std::env::temp_dir().join(format!("nabu-persist-{}", id::ascending("t")));
+        std::fs::create_dir_all(&root).unwrap();
+        let (events, _) = broadcast::channel(256);
+        let sessions = sessions_over(&root, Arc::new(CutMock::default()), events.clone()).await;
+        let chat = sessions.create("C:/Mixed/Case/".into(), false, None, None).unwrap();
+        let session = &chat.id;
+        let message = |text: &str| Prompt {
+            session_id: session.clone(), message_id: id::ascending("msg"), agent: "build".into(),
+            model: ModelRef { provider_id: "agentrouter".into(), model_id: "gpt-6.1-sol".into(), variant: None, fast: false },
+            parts: vec![PromptPart::Text { id: id::ascending("prt"), text: text.into() }],
+        };
+        let blocked = root.join("sessions").join(format!("{session}.json.tmp"));
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(sessions.rename(session, "not saved".into()).is_err());
+        let first = message("First");
+        assert!(sessions.prompt(first.clone()).is_err());
+        assert_eq!(sessions.get(session).unwrap().title, chat.title);
+        assert!(sessions.messages(session).unwrap().is_empty());
+        std::fs::remove_dir(&blocked).unwrap();
+        sessions.prompt(first.clone()).unwrap();
+        sessions.prompt(first.clone()).unwrap();
+        let second = message("Queued");
+        sessions.prompt(second.clone()).unwrap();
+        sessions.prompt(second.clone()).unwrap();
+        let mut conflict = message("Conflict");
+        conflict.message_id = second.message_id.clone();
+        assert!(sessions.prompt(conflict).is_err());
+        assert_eq!(sessions.queue(session).len(), 1);
+        assert_eq!(sessions.list("c:/mixed/case").len(), 1);
+        assert!(sessions.page(session, Some("unknown"), 2).is_err());
+        assert!(sessions.page(session, None, 0).is_err());
+        let index = root.join("archive/index.json.tmp");
+        std::fs::create_dir_all(&index).unwrap();
+        assert!(sessions.archive(session).is_err());
+        assert!(!root.join("archive").join(format!("{session}.zip")).exists());
+        assert!(sessions.unarchive(session).is_err());
+        assert_eq!(sessions.queue(session).len(), 1);
+        assert!(sessions.statuses("C:/Mixed/Case").contains_key(session));
+        let restored = sessions_over(&root, Arc::new(CutMock::default()), events).await;
+        assert!(restored.accepted(session, &first.message_id));
+        assert!(restored.accepted(session, &second.message_id));
+        restored.prompt(first).unwrap();
+        restored.prompt(second.clone()).unwrap();
+        assert_eq!(restored.messages(session).unwrap().len(), 1);
+        assert_eq!(restored.queue(session).len(), 1);
+        restored.dequeue(session, &second.message_id).unwrap();
+        assert!(!restored.accepted(session, &second.message_id));
+        assert!(restored.queue(session).is_empty());
+        sessions.abort(session);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
     async fn renaming_keeps_the_sessions_place() {
         let root = std::env::temp_dir().join(format!("nabu-rename-{}", id::ascending("t")));
         std::fs::create_dir_all(&root).unwrap();
@@ -1927,6 +1867,12 @@ mod tests {
 
         std::fs::remove_file(root.join("archive").join("index.json")).unwrap();
         let sessions = sessions_over(&root, Arc::new(CutMock::default()), events).await;
+        let blocked = root.join("archive/index.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(sessions.unarchive(&chat.id).is_err());
+        assert!(zip.exists() && !kept(&chat.id) && !kept(&child.id));
+        assert!(sessions.recent(50).is_empty());
+        std::fs::remove_dir(&blocked).unwrap();
         sessions.unarchive(&chat.id).unwrap();
         assert_eq!(sessions.get(&chat.id).unwrap().title, "Look at the shot");
         assert_eq!(sessions.get(&child.id).unwrap().parent_id, Some(chat.id.clone()));
@@ -1957,21 +1903,21 @@ mod tests {
             variant: None,
             fast: false,
         };
-        let error = ncore::core::ProviderError::parse(
-            ncore::Format::OpenAiResponses,
+        let error = nabu_route::ProviderError::parse(
+            nabu_route::testing::Format::OpenAiResponses,
             Some(429),
             br#"{"error":{"message":"Your requests to gpt-6.1-sol for gpt-6.1-sol in eastus2 have exceeded token rate limit."}}"#[..].into(),
         );
         let stop = RunStop::Failed(Error::Provider(error));
         let delays: Vec<_> = (0..8)
-            .map(|retries| retry_delay(&model, &stop, retries))
+            .map(|retries| retry_delay(&model.provider_id, &stop, retries))
             .collect();
         assert_eq!(delays, [1, 1, 1, 1, 1, 5, 5, 5].map(|delay| Some((delay, None))));
-        assert_eq!(retry_delay(&model, &stop, u32::MAX), Some((5, None)));
+        assert_eq!(retry_delay(&model.provider_id, &stop, u32::MAX), Some((5, None)));
 
         model.provider_id = "coarena".into();
-        assert_eq!(retry_delay(&model, &stop, 1), Some((2, Some(6))));
-        assert_eq!(retry_delay(&model, &stop, 6), None);
+        assert_eq!(retry_delay(&model.provider_id, &stop, 1), Some((2, Some(6))));
+        assert_eq!(retry_delay(&model.provider_id, &stop, 6), None);
     }
 
     #[test]
@@ -1992,8 +1938,8 @@ mod tests {
                  Use the same resource that created the item to access it. [trace_id=test]"
             );
             let body = serde_json::json!({"error": {"message": message}});
-            let error = ncore::core::ProviderError::parse(
-                ncore::Format::OpenAiResponses,
+            let error = nabu_route::ProviderError::parse(
+                nabu_route::testing::Format::OpenAiResponses,
                 Some(400),
                 body.to_string().into(),
             );
@@ -2003,11 +1949,11 @@ mod tests {
                 message
             );
             let stop = RunStop::Failed(Error::Provider(error));
-            assert_eq!(retry_delay(&model, &stop, 0), Some((1, None)), "{message}");
-            assert_eq!(retry_delay(&model, &stop, 4), Some((1, None)));
-            assert_eq!(retry_delay(&model, &stop, 5), Some((5, None)));
-            assert_eq!(retry_delay(&model, &stop, u32::MAX), Some((5, None)));
-            assert_eq!(retry_delay(&custom, &stop, 0), None);
+            assert_eq!(retry_delay(&model.provider_id, &stop, 0), Some((1, None)), "{message}");
+            assert_eq!(retry_delay(&model.provider_id, &stop, 4), Some((1, None)));
+            assert_eq!(retry_delay(&model.provider_id, &stop, 5), Some((5, None)));
+            assert_eq!(retry_delay(&model.provider_id, &stop, u32::MAX), Some((5, None)));
+            assert_eq!(retry_delay(&custom.provider_id, &stop, 0), None);
         }
     }
 
@@ -2019,28 +1965,28 @@ mod tests {
             variant: None,
             fast: false,
         };
-        let transport = RunStop::Failed(Error::Transport(ncore::TransportError::new(
+        let transport = RunStop::Failed(Error::Transport(nabu_route::testing::TransportError::new(
             "lost response",
         )));
-        let provider = RunStop::Failed(Error::Provider(ncore::core::ProviderError::parse(
-            ncore::Format::OpenAiChat,
+        let provider = RunStop::Failed(Error::Provider(nabu_route::ProviderError::parse(
+            nabu_route::testing::Format::OpenAiChat,
             Some(503),
             br#"{"error":{"type":"overloaded_error","message":"unavailable"}}"#[..].into(),
         )));
-        assert_eq!(retry_delay(&model, &transport, 0), None);
-        assert_eq!(retry_delay(&model, &provider, 0), None);
-        let busy = RunStop::Failed(Error::Provider(ncore::core::ProviderError::parse(
-            ncore::Format::OpenAiChat,
+        assert_eq!(retry_delay(&model.provider_id, &transport, 0), None);
+        assert_eq!(retry_delay(&model.provider_id, &provider, 0), None);
+        let busy = RunStop::Failed(Error::Provider(nabu_route::ProviderError::parse(
+            nabu_route::testing::Format::OpenAiChat,
             Some(409),
             br#"{"error":{"code":"request_failed","type":"deepai_error","message":"DeepAI request failed (HTTP 409)."}}"#[..].into(),
         )));
-        assert_eq!(retry_delay(&model, &busy, 0), Some((2, Some(3))));
-        assert_eq!(retry_delay(&model, &busy, 3), None);
+        assert_eq!(retry_delay(&model.provider_id, &busy, 0), Some((2, Some(3))));
+        assert_eq!(retry_delay(&model.provider_id, &busy, 3), None);
         let other = ModelRef {
             provider_id: "workbuddy-account".into(),
             ..model.clone()
         };
-        assert_eq!(retry_delay(&other, &transport, 0), Some((1, Some(6))));
+        assert_eq!(retry_delay(&other.provider_id, &transport, 0), Some((1, Some(6))));
     }
 
     #[test]
@@ -2051,14 +1997,14 @@ mod tests {
             variant: None,
             fast: false,
         };
-        assert!(preserves_reasoning(&model, "deepai-account"));
-        assert!(!preserves_reasoning(&model, "workbuddy-account"));
+        assert!(preserves_reasoning(&model.provider_id, "deepai-account"));
+        assert!(!preserves_reasoning(&model.provider_id, "workbuddy-account"));
         let other = ModelRef {
             provider_id: "workbuddy-account".into(),
             ..model.clone()
         };
-        assert!(preserves_reasoning(&other, "workbuddy-account"));
-        assert!(!preserves_reasoning(&other, "deepai-account"));
+        assert!(preserves_reasoning(&other.provider_id, "workbuddy-account"));
+        assert!(!preserves_reasoning(&other.provider_id, "deepai-account"));
     }
 
     #[test]
@@ -2103,7 +2049,7 @@ mod tests {
         turn.stream(StreamEvent::Delta {
             index: 1,
             delta: Delta::Sig(ir::Opaque::new(
-                ncore::Format::OpenAiChat,
+                nabu_route::testing::Format::OpenAiChat,
                 json!({"reasoning_details":details}),
             )),
         });
@@ -2128,10 +2074,10 @@ mod tests {
             messages,
             ..Default::default()
         };
-        let encoded = ncore::core::codec::encode_request(
-            ncore::Format::OpenAiChat,
+        let encoded = nabu_route::testing::codec::encode_request(
+            nabu_route::testing::Format::OpenAiChat,
             &request,
-            &ncore_deepaiacc::DeepAIAcc::encode_options(),
+            &nabu_route::testing::DeepAIAcc::encode_options(),
         )
         .unwrap();
         let body: Value = serde_json::from_slice(&encoded.body).unwrap();

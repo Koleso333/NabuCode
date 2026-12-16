@@ -1,5 +1,5 @@
 use nabu_protocol::Provider;
-use ncore::core::ir::ToolDef;
+use nabu_route::ir::ToolDef;
 use serde_json::{Value, json};
 
 use super::{bool_arg, opt_str, str_arg};

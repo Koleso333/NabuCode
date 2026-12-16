@@ -3,13 +3,29 @@ import { createStore } from "solid-js/store";
 import { Glyph, Press } from "../controls";
 import { tr } from "../i18n";
 import { answerAsk, dismissAsk } from "./actions";
-import type { PendingAsk } from "./model";
+import { chats, type PendingAsk } from "./model";
+
+function newAnswers(count: number) {
+  return {
+    step: createSignal(0),
+    choices: createStore<string[][]>(Array.from({ length: count }, () => [])),
+    text: createStore<string[]>(Array(count).fill("")),
+  };
+}
+
+const answers = new Map<string, ReturnType<typeof newAnswers>>();
 
 // Takes the composer's place while the model waits for answers
 export function QuestionDock(props: { chatId: string; ask: PendingAsk; onHeight: (height: number) => void }) {
-  const [index, setIndex] = createSignal(0);
-  const [picked, setPicked] = createStore<string[][]>(props.ask.questions.map(() => []));
-  const [custom, setCustom] = createStore<string[]>(props.ask.questions.map(() => ""));
+  const chat = props.chatId;
+  const key = chat + "/" + (props.ask.requestId ?? props.ask.partId);
+  const state = answers.get(key) ?? newAnswers(props.ask.questions.length);
+  answers.set(key, state);
+  const { step: [index, setIndex], choices: [picked, setPicked], text: [custom, setCustom] } = state;
+  onCleanup(() => {
+    const current = chats[chat]?.ask;
+    if (chat + "/" + (current?.requestId ?? current?.partId) !== key) answers.delete(key);
+  });
   const question = () => props.ask.questions[index()];
   const last = () => index() === props.ask.questions.length - 1;
   const answerOf = (at: number) => [...picked[at], ...(custom[at].trim() ? [custom[at].trim()] : [])];
@@ -31,8 +47,12 @@ export function QuestionDock(props: { chatId: string; ask: PendingAsk; onHeight:
   }
 
   function next() {
+    if (!answerOf(index()).length) return;
     if (!last()) return setIndex(index() + 1);
-    answerAsk(props.chatId, props.ask.questions.map((_, at) => answerOf(at)));
+    const values = props.ask.questions.map((_, at) => answerOf(at));
+    const empty = values.findIndex(value => !value.length);
+    if (empty >= 0) return setIndex(empty);
+    answerAsk(chat, values);
   }
 
   let dock!: HTMLDivElement;
@@ -51,7 +71,7 @@ export function QuestionDock(props: { chatId: string; ask: PendingAsk; onHeight:
             aria-label={`${tr().chat.tool.ask} ${at + 1}`} onClick={() => setIndex(at)} />}</Index>
       </div>
     </div>
-    <div class="question-text">{question().question}</div>
+    <div class="question-body"><div class="question-text">{question().question}</div>
     <div class="question-hint">{question().multiple ? tr().chat.question.multi : tr().chat.question.single}</div>
     <div class="question-options">
       <For each={question().options}>{option => {
@@ -63,6 +83,7 @@ export function QuestionDock(props: { chatId: string; ask: PendingAsk; onHeight:
       }}</For>
       <input class="question-custom" placeholder={tr().chat.question.custom} value={custom[index()]} onInput={event => type(event.currentTarget.value)}
         onKeyDown={event => { if (event.key === "Enter" && !event.isComposing) next(); }} />
+    </div>
     </div>
     <div class="question-footer">
       <Press label={tr().chat.question.dismiss} class="question-button" onClick={() => dismissAsk(props.chatId)}>{tr().chat.question.dismiss}</Press>

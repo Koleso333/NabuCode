@@ -38,19 +38,25 @@ class TerminalView {
 
   /** Puts the view into the panel; the first time it also opens the screen and connects. */
   show(host: HTMLElement) {
-    host.replaceChildren(this.element);
+    const attached = this.element.parentElement === host;
+    if (!attached) host.append(this.element);
+    this.element.removeAttribute("aria-hidden");
     if (!this.opened) {
       this.opened = true;
       this.term.open(this.element);
       this.resizes.observe(this.element);
       this.connect();
     }
-    this.refit();
+    if (!attached) this.refit();
+    if (this.term.textarea) this.term.textarea.tabIndex = 0;
     this.term.focus();
   }
 
-  focus() {
-    this.term.focus();
+  hide() {
+    if (this.closed) return;
+    this.term.blur();
+    if (this.term.textarea) this.term.textarea.tabIndex = -1;
+    this.element.setAttribute("aria-hidden", "true");
   }
 
   // xterm measures the cell only when the font option changes, so a font that finished loading under the same name needs a nudge
@@ -185,5 +191,8 @@ const restyleAll = () => {
   cancelAnimationFrame(restyling);
   restyling = requestAnimationFrame(() => { for (const view of views.values()) view.restyle(); });
 };
-new MutationObserver(restyleAll).observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
-document.fonts.addEventListener("loadingdone", restyleAll);
+new MutationObserver(restyleAll).observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+document.fonts.addEventListener("loadingdone", event => {
+  const family = look().fontFamily;
+  if (event.fontfaces.some(face => family.includes(face.family.replace(/["']/g, "")))) restyleAll();
+});

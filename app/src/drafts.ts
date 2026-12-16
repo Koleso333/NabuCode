@@ -1,29 +1,93 @@
 import { readAttachment, readPaths } from "./attachments";
 import type { Attachment } from "./chat/model";
-import { hasContent, type Piece } from "./marks";
+import { showFailure } from "./errors";
+import { hasContent, prepend, type Piece } from "./marks";
 
 /** A file kept by its path, or by its bytes in IndexedDB under the attachment's id. */
 type SavedFile = { id: string; path?: string; name: string };
-type Draft = { pieces: Piece[]; files: SavedFile[] };
+type Draft = { pieces: Piece[]; files: SavedFile[]; editedId?: string };
+type Pending = Draft & { key: string; session?: string; partIds?: string[] };
+const storageKey = "alwaysend-draft:";
+const outbox = "alwaysend-pending:";
 
-const storageKey = "everyend-drafts";
-const drafts: Record<string, Draft> = (() => {
-  try { return JSON.parse(localStorage.getItem(storageKey) || "{}"); } catch { return {}; }
-})();
-
-export const draftOf = (key: string): Draft | undefined => drafts[key];
-
-/** Without files the draft keeps the ones saved before: they are still being read back. */
-export function keepDraft(key: string, pieces: Piece[], files?: Attachment[]) {
-  const before = drafts[key]?.files ?? [];
-  const saved = files ? files.flatMap(savedFile) : before;
-  if (hasContent(pieces) || saved.length) drafts[key] = { pieces, files: saved };
-  else delete drafts[key];
-  localStorage.setItem(storageKey, JSON.stringify(drafts));
-  if (!files || sameIds(saved, before)) return;
-  for (const file of files) if (!file.path && file.file) void run("readwrite", store => store.put(file.file!, file.id)).catch(() => {});
-  void dropUnused();
+function read<T>(key: string): T | undefined {
+  try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? undefined; } catch { return undefined; }
 }
+
+export const draftOf = (key: string) => read<Draft>(storageKey + key);
+
+function write(key: string, value: Draft) {
+  if (hasContent(value.pieces) || value.files.length) localStorage.setItem(storageKey + key, JSON.stringify(value));
+  else localStorage.removeItem(storageKey + key);
+}
+
+export function keepDraft(key: string, pieces: Piece[], files?: Attachment[], editedId?: string) {
+  const before = draftOf(key)?.files ?? [];
+  const saved = files ? files.flatMap(savedFile) : before;
+  write(key, { pieces, files: saved, editedId });
+  if (!files || sameIds(saved, before)) return;
+  for (const file of files) if (!file.path && file.file && !before.some(old => old.id === file.id))
+    void run("readwrite", store => store.put(file.file!, file.id)).catch(showFailure);
+  if (before.some(file => !saved.some(item => item.id === file.id))) void dropUnused();
+}
+
+export function mergeDraft(key: string, pieces: Piece[], files: Attachment[], editedId?: string) {
+  const saved = draftOf(key);
+  const added = files.flatMap(savedFile);
+  for (const file of files) if (file.file) void run("readwrite", store => store.put(file.file!, file.id)).catch(showFailure);
+  write(key, { pieces: prepend(pieces, saved?.pieces ?? []), files: [...added, ...saved?.files ?? []], editedId: editedId ?? saved?.editedId });
+}
+
+export function watchDraft(key: () => string, restore: () => void) {
+  const change = (event: StorageEvent) => { if (event.key === storageKey + key()) restore(); };
+  window.addEventListener("storage", change);
+  return () => window.removeEventListener("storage", change);
+}
+
+export function holdDraft(id: string, key: string, pieces: Piece[], files: Attachment[], editedId?: string) {
+  const pending: Pending = { key, pieces, files: files.flatMap(savedFile), editedId };
+  const save = () => localStorage.setItem(outbox + id, JSON.stringify(pending));
+  save();
+  return (session: string, partIds?: string[]) => {
+    pending.key = session;
+    pending.session = session;
+    pending.partIds = partIds;
+    save();
+  };
+}
+
+export function finishDraft(id: string, restore: boolean) {
+  const pending = read<Pending>(outbox + id);
+  if (!pending) return;
+  if (restore) {
+    const saved = draftOf(pending.key);
+    write(pending.key, {
+      pieces: prepend(pending.pieces, saved?.pieces ?? []),
+      files: [...pending.files, ...saved?.files ?? []],
+      editedId: pending.editedId ?? saved?.editedId,
+    });
+  }
+  localStorage.removeItem(outbox + id);
+  if (pending.files.length) void dropUnused();
+  return pending.key;
+}
+
+// An open window owns its submissions until the RPC finishes or the window closes.
+export function recoverDrafts(accepted: (session: string, id: string, parts: string[]) => Promise<boolean>, refresh: (key: string) => void) {
+  for (const name of Object.keys(localStorage).filter(key => key.startsWith(outbox))) {
+    void navigator.locks.request(name, { ifAvailable: true }, async lock => {
+      if (!lock) return;
+      const item = read<Pending>(name);
+      if (!item) return;
+      const id = name.slice(outbox.length);
+      const sent = item.session && item.partIds && await accepted(item.session, id, item.partIds);
+      finishDraft(id, !sent);
+      if (!sent) refresh(item.key);
+    }).catch(showFailure);
+  }
+}
+
+export const withDraft = (id: string, action: () => Promise<void>) => navigator.locks.request(outbox + id, action);
 
 export async function restoreFiles(files: SavedFile[]): Promise<Attachment[]> {
   const read = await Promise.all(files.map(async (saved): Promise<Attachment | undefined> => {
@@ -42,7 +106,7 @@ const savedFile = (file: Attachment): SavedFile[] =>
 const sameIds = (a: SavedFile[], b: SavedFile[]) => a.length === b.length && a.every((file, index) => file.id === b[index].id);
 
 const database = new Promise<IDBDatabase>((resolve, reject) => {
-  const opening = indexedDB.open("everyend-drafts", 1);
+  const opening = indexedDB.open("alwaysend-drafts", 1);
   opening.onupgradeneeded = () => opening.result.createObjectStore("files");
   opening.onsuccess = () => resolve(opening.result);
   opening.onerror = () => reject(opening.error);
@@ -60,7 +124,8 @@ async function run<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) 
 // Bytes no draft holds any more
 async function dropUnused() {
   const ids = await run<IDBValidKey[]>("readonly", store => store.getAllKeys()).catch(() => []);
-  const used = new Set(Object.values(drafts).flatMap(draft => draft.files.map(file => file.id)));
+  const used = new Set(Object.keys(localStorage).filter(key => key.startsWith(storageKey) || key.startsWith(outbox))
+    .flatMap(key => read<Draft>(key)?.files.map(file => file.id) ?? []));
   for (const id of ids) if (!used.has(String(id))) void run("readwrite", store => store.delete(id)).catch(() => {});
 }
 void dropUnused();

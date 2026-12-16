@@ -4,7 +4,7 @@ use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ncore::core::ir::{Block, Media, MediaSource, ToolDef};
+use nabu_route::ir::{Block, Media, MediaSource, ToolDef};
 use serde_json::{Value, json};
 
 use super::outline::outline;

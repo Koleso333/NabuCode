@@ -1,8 +1,8 @@
-import { createEffect, createSignal, For, on, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import type { AccountStatus, CustomKeyInput, CustomKind, CustomModel, CustomProbe, CustomProvider, ProviderProtocol } from "@nabu/protocol";
 import { tr } from "./i18n";
-import { Glyph, IconButton, Press } from "./controls";
+import { ConfirmDialog, Glyph, IconButton, Press } from "./controls";
 import { Button, FilterField, Page, Row, Section, TextBox, Toggle } from "./settings-parts";
 import { Choice } from "./settings";
 import { customOf, entryOf, loadCustom } from "./providers";
@@ -75,22 +75,58 @@ export function CustomProviderPage(props: { id: string; onBack: () => void }) {
   const [editing, setEditing] = createSignal(new Set<number>());
 
   // Opened before the cache had it, e.g. right after saving
-  if (saved() && !customOf(props.id)) void loadCustom(props.id).then(() => setForm(formOf(customOf(props.id))));
+  const [loaded, setLoaded] = createSignal(!saved() || !!customOf(props.id));
+  const [discard, setDiscard] = createSignal(false);
+  const snapshot = () => JSON.stringify([form, newKey(), header()], (key, value) => key === "status" ? undefined : value);
+  let initial = snapshot();
+  function back() {
+    if (saving()) return;
+    if (loaded() && snapshot() !== initial) setDiscard(true);
+    else props.onBack();
+  }
+  function escape(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
+    event.preventDefault();
+    back();
+  }
+  document.addEventListener("keydown", escape);
+  onCleanup(() => document.removeEventListener("keydown", escape));
+
+  const [failed, setFailed] = createSignal(false);
+  async function loadForm() {
+    setFailed(false);
+    await loadCustom(props.id);
+    const current = customOf(props.id);
+    if (!current) return setFailed(true);
+    setForm(formOf(current));
+    initial = snapshot();
+    setLoaded(true);
+  }
+  if (!loaded()) void loadForm();
   createEffect(on(() => customOf(props.id)?.keys, keys => {
     if (keys) setForm("keys", key => !!key.id, produce(key => { key.status = keys.find(saved => saved.id === key.id)?.status; }));
   }));
 
   const savedKeys = () => form.keys.filter(key => key.id);
   const probeKey = () => form.keys.find(key => key.value)?.value ?? (newKey().trim() || undefined);
-  const headers = () => Object.fromEntries(form.headers.filter(([name]) => name.trim()).map(([name, value]) => [name.trim(), value]));
+  const headers = () => Object.fromEntries([...form.headers, header()].filter(([name]) => name.trim()).map(([name, value]) => [name.trim(), value]));
+
+  let revision = 0;
+  createEffect(on(() => JSON.stringify([form.kind, form.baseUrl, form.protocol, probeKey(), headers()]), () => {
+    revision++;
+    setCheck(null);
+  }, { defer: true }));
 
   async function probe(protocol?: ProviderProtocol): Promise<CustomProbe | undefined> {
+    const current = ++revision;
     setCheck({ state: "checking" });
     try {
-      return await request("probeCustomProvider", {
+      const result = await request("probeCustomProvider", {
         provider: saved() ? props.id : undefined, baseUrl: form.baseUrl, key: probeKey(), protocol, headers: headers(),
       });
+      if (current === revision) return result;
     } catch (cause) {
+      if (current !== revision) return;
       setCheck({ state: "failed", message: cause instanceof Error ? cause.message : String(cause) });
     }
   }
@@ -173,7 +209,7 @@ export function CustomProviderPage(props: { id: string; onBack: () => void }) {
   }
 
   const title = () => <span class="provider-heading">
-    <IconButton name="arrow-left" label={tr().settings.providers.page.back} size={16} width={24} onClick={props.onBack} />
+    <IconButton name="arrow-left" label={tr().settings.providers.page.back} size={16} width={24} onClick={back} />
     <Glyph name={providerIcon(props.id)} size={20} /><span>{saved() ? entry()?.name ?? form.name : text().newTitle}</span>
   </span>;
   const enabledToggle = <Show when={entry()}>{current => <Toggle label={tr().settings.providers.enabled(current().name)} on={current().enabled}
@@ -189,6 +225,7 @@ export function CustomProviderPage(props: { id: string; onBack: () => void }) {
   </span>;
 
   return <Page title={title()} action={enabledToggle}>
+    <Show when={loaded()} fallback={<div role="status">{failed() ? <Button onClick={loadForm} label={tr().server.retry} /> : tr().common.loading}</div>}>
     <Section title={text().connection}>
       <Row title={text().kind} description={text().kinds[form.kind].description}>
         <Choice<CustomKind> label={text().kind} options={kinds} value={form.kind} name={kind => text().kinds[kind].title}
@@ -272,10 +309,13 @@ export function CustomProviderPage(props: { id: string; onBack: () => void }) {
       </Section>
     </Show>
 
+    <Show when={discard()}><ConfirmDialog title={text().discardTitle} description={text().discardNote}
+      action={text().discard} cancel={text().continueEditing} danger onConfirm={props.onBack} onClose={() => setDiscard(false)} /></Show>
     <div class="custom-actions">
       <Button label={tr().common.cancel} variant="ghost" onClick={props.onBack} />
       <Press label={text().save} class="settings-button custom-save" variant="primary" disabled={!ready() || saving()} onClick={() => void save()}>{text().save}</Press>
     </div>
+    </Show>
   </Page>;
 }
 

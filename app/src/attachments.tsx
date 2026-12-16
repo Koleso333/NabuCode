@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, on, Show } from "solid-js";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
+import { fileUrl } from "./server";
 import { Glyph } from "./controls";
 import { language, tr } from "./i18n";
 import { languageOf } from "./chat/highlight";
@@ -81,7 +82,7 @@ async function preview(file: File): Promise<Partial<Attachment>> {
 
 /** A file without a path (pasted, or on a plain page): its bytes go to the server. */
 export async function readAttachment(file: File): Promise<Attachment> {
-  return { id: newId("file"), file, name: file.name, size: file.size, mime: file.type, icon: iconOf(file.name, file.type), ...await preview(file) };
+  return { id: crypto.randomUUID(), file, name: file.name, size: file.size, mime: file.type, icon: iconOf(file.name, file.type), ...await preview(file) };
 }
 
 type DroppedItem = { path: string; name: string; folder: boolean; mime: string; size: number };
@@ -124,7 +125,9 @@ export async function restoreAttachment(part: { mime: string; filename?: string;
     const [found] = isTauri() ? await readPaths([path]).catch(() => []) : [];
     return found ?? { id: newId("file"), path, name, mime: part.mime, icon: iconOf(name, part.mime) };
   }
-  const blob = await fetch(part.url).then(response => response.blob());
+  const response = await fetch(fileUrl(part.url));
+  if (!response.ok) throw new Error(name + " (" + response.status + ")");
+  const blob = await response.blob();
   return readAttachment(new File([blob], name, { type: part.mime }));
 }
 
@@ -210,7 +213,7 @@ export function AttachmentTray(props: { files: Attachment[]; onRemove: (id: stri
     check();
   })));
   return <div class="attachment-tray panel-frame" classList={{ "at-start": edges().start, "at-end": edges().end }}
-    style={{ width: `min(${width()}px, calc(var(--composer-width) - var(--chip-width) - 39px))` }}>
+    style={{ width: `min(${width()}px, calc(var(--composer-width) - 94px))` }}>
     <div class="attachment-view">
       <div ref={list} class="attachment-list" onScroll={check} onWheel={sideways}>
         <For each={props.files}>{file => <AttachmentTile file={file} onRemove={() => props.onRemove(file.id)} problem={props.problem(file)} />}</For>

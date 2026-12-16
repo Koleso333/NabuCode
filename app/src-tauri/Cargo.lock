@@ -33,6 +33,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "alwaysend-tauri"
+version = "0.1.4-nightly.261216"
+dependencies = [
+ "base64 0.22.1",
+ "mime_guess",
+ "nabu-network",
+ "nabu-protocol",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "tauri-plugin-updater",
+ "tauri-plugin-window-state",
+ "ureq",
+ "windows",
+ "winreg",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1023,26 +1044,6 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
-]
-
-[[package]]
-name = "everyend-tauri"
-version = "0.1.4-nightly.261213"
-dependencies = [
- "base64 0.22.1",
- "mime_guess",
- "nabu-network",
- "nabu-protocol",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "tauri-plugin-updater",
- "ureq",
- "windows",
- "winreg",
 ]
 
 [[package]]
@@ -2302,7 +2303,7 @@ dependencies = [
 
 [[package]]
 name = "nabu-protocol"
-version = "0.1.4-nightly.261213"
+version = "0.1.4-nightly.261216"
 dependencies = [
  "serde",
  "serde_json",
@@ -4185,6 +4186,21 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "tauri-plugin-window-state"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d6815cab7b212f9cfe16a9d79d8d22f9e14159e4a9460f7dec1467167a008e3"
+dependencies = [
+ "bitflags 2.13.2",
+ "log",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -12,13 +12,17 @@ fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("extension.zip");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&out).unwrap());
     // Without the built side panel the extension would be broken: the server then leaves the installed one alone
-    if !source.join("panel/index.html").is_file() {
+    println!("cargo:rerun-if-env-changed=NABUCODE_PANEL_DIR");
+    let panel = std::env::var_os("NABUCODE_PANEL_DIR").map(PathBuf::from).unwrap_or_else(|| source.join("panel"));
+    println!("cargo:rerun-if-changed={}", panel.display());
+    if !panel.join("index.html").is_file() {
         println!("cargo:warning=extension/panel is not built (npm run build:panel): the server carries no extension");
         zip.finish().unwrap();
         return;
     }
     let mut files = Vec::new();
-    collect(&source, &source, &mut files);
+    collect(&source, &source, "", &mut files);
+    collect(&panel, &panel, "panel/", &mut files);
     files.sort();
     let mut hash = Sha256::new();
     for (name, bytes) in &files {
@@ -35,14 +39,17 @@ fn main() {
     zip.finish().unwrap();
 }
 
-fn collect(root: &Path, dir: &Path, files: &mut Vec<(String, Vec<u8>)>) {
+fn collect(root: &Path, dir: &Path, prefix: &str, files: &mut Vec<(String, Vec<u8>)>) {
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect(root, &path, files);
+            if prefix.is_empty() && path == root.join("panel") {
+                continue;
+            }
+            collect(root, &path, prefix, files);
         } else {
             let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-            files.push((name, std::fs::read(&path).unwrap()));
+            files.push((format!("{prefix}{name}"), std::fs::read(&path).unwrap()));
         }
     }
 }

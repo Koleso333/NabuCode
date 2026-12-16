@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use ncore::core::ir::Block;
+use nabu_route::ir::Block;
 
 pub(crate) mod git;
 

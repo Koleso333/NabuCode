@@ -226,6 +226,17 @@ fn data_dir() -> PathBuf {
 fn server_path() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let path = exe.with_file_name(format!("nabu{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(debug_assertions)]
+    if let Some(target) = std::env::var_os("NABUCODE_DEV_TARGET") {
+        let target = PathBuf::from(target);
+        let profiles = ["debug", "fast", "release"].map(|profile| target.join(profile).join("nabu.exe"));
+        if let Some(server) = std::iter::once(&path).chain(&profiles)
+            .filter(|file| file.is_file())
+            .max_by_key(|file| file.metadata().and_then(|meta| meta.modified()).ok())
+        {
+            return Ok(server.clone());
+        }
+    }
     if !path.exists() {
         return Err(format!("Server not found: {}", path.display()));
     }

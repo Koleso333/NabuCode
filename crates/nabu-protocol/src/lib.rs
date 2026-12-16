@@ -192,7 +192,7 @@ pub enum Request {
         #[serde(rename = "sessionID")]
         session_id: String,
     },
-    /// Up to `limit` messages before `before` (the newest without it); kept attachments come as `/file` links.
+    /// The newest messages before the cursor, extending the limit to include the first full turn. Unknown cursors fail.
     SessionPage {
         #[serde(rename = "sessionID")]
         session_id: String,
@@ -215,6 +215,12 @@ pub enum Request {
     SessionQueue {
         #[serde(rename = "sessionID")]
         session_id: String,
+    },
+    SessionAccepted {
+        #[serde(rename = "sessionID")]
+        session_id: String,
+        #[serde(rename = "messageID")]
+        message_id: String,
     },
     SessionDequeue {
         #[serde(rename = "sessionID")]
@@ -390,6 +396,7 @@ pub enum Reply {
     Messages(Vec<MessageWithParts>),
     Page(MessagePage),
     Queue(Vec<Prompt>),
+    Accepted(bool),
     Questions(Vec<QuestionRequest>),
     Shells(Vec<Shell>),
     Terminal(TerminalInfo),
@@ -501,6 +508,11 @@ pub enum Event {
         status: SessionStatus,
     },
     MessageUpdated { directory: String, message: Message },
+    SessionWarning {
+        #[serde(rename = "sessionID")]
+        session_id: String,
+        message: String,
+    },
     /// The session's queued prompts after one was added, removed or delivered.
     QueueUpdated {
         directory: String,
@@ -529,6 +541,7 @@ pub enum Event {
         request_id: String,
     },
     TerminalExited { id: String },
+    TerminalCreated { directory: String, terminal: TerminalInfo },
     /// A tab of the chat opened, closed, or changed its title, address, icon or loading.
     BrowserTabsChanged {
         #[serde(rename = "sessionID")]

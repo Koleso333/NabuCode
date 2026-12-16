@@ -36,7 +36,7 @@ async fn main() -> std::io::Result<()> {
     }
     let data = data_dir();
     let shared = std::env::args().any(|arg| arg == "--shared");
-    let _lock = if shared { Some(lock_or_exit(&data)?) } else { None };
+    let _lock = lock_or_exit(&data)?;
     let app = Arc::new(App {
         server: Server::new(&data),
         token: new_token(),
@@ -170,6 +170,7 @@ async fn send_file(
     let bytes = tokio::fs::read(&path).await.map_err(|_| StatusCode::NOT_FOUND)?;
     Response::builder()
         .header(header::CONTENT_TYPE, mime_of(name))
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CACHE_CONTROL, "private, max-age=31536000, immutable")
         .body(bytes.into())
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)

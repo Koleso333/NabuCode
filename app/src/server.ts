@@ -89,11 +89,12 @@ function drop() {
 }
 
 function failPending() {
-  for (const request of pending.values()) request.reject(new Error(tr().server.lost));
+  for (const request of pending.values()) request.reject(new LostReply(tr().server.lost));
   pending.clear();
 }
 
 /** The server answered with an error, as opposed to a request lost with the connection. */
+export class LostReply extends Error {}
 export class ServerError extends Error {}
 
 function receive(message: ServerMessage) {
@@ -155,13 +156,13 @@ export function fileUrl(link: string) {
 }
 
 /** Streams the bytes of a file without a path to the server; returns the reference its part goes with. */
-export async function uploadFile(session: string, part: string, file: File) {
+export async function uploadFile(session: string, part: string, file: File, signal?: AbortSignal) {
   if (!address) throw new Error("not connected");
   const url = new URL("/upload", address.replace(/^ws/, "http"));
   const params = { token: new URL(address).searchParams.get("token") ?? "", session, part, mime: file.type || "application/octet-stream", filename: file.name };
   Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, value));
   // Sent without a content type, so the browser doesn't ask the server first
-  const response = await fetch(url, { method: "POST", body: file.slice(0, file.size, "") });
+  const response = await fetch(url, { method: "POST", signal, body: file.slice(0, file.size, "") });
   if (!response.ok) throw new Error(`upload of ${file.name}: ${response.status}`);
   return (await response.json() as { url: string }).url;
 }

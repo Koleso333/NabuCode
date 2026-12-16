@@ -7,6 +7,7 @@ mod server;
 mod updates;
 
 use std::path::PathBuf;
+use tauri_plugin_window_state::StateFlags;
 use server::{Sidecar, Status};
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, webview::Color};
 
@@ -83,7 +84,7 @@ fn project_root() -> String {
 #[tauri::command]
 fn theme_choice() -> Option<serde_json::Value> {
     let path = std::env::var_os("LOCALAPPDATA")?;
-    let text = std::fs::read_to_string(PathBuf::from(path).join("EveryEnd/theme.json")).ok()?;
+    let text = std::fs::read_to_string(PathBuf::from(path).join("AlwaysEnd/theme.json")).ok()?;
     serde_json::from_str(&text).ok()
 }
 
@@ -133,7 +134,11 @@ fn find_webview_runtime() {
 fn main() {
     #[cfg(windows)]
     find_webview_runtime();
+    let window_state = tauri_plugin_window_state::Builder::default()
+        .with_state_flags(StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED)
+        .build();
     tauri::Builder::default()
+        .plugin(window_state)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

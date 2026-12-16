@@ -1,6 +1,8 @@
+use std::fs::File;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
-use ncore::core::ir::ToolDef;
+use nabu_route::ir::ToolDef;
 use serde_json::{Value, json};
 
 use super::read::numbered;
@@ -62,7 +64,37 @@ The file keeps its line endings (LF or CRLF) and BOM; use plain `\\n` in `old` a
 }
 
 /// One file of the call with its edits and their numbers in the call.
+struct Change {
+    handle: File,
+    original: Vec<u8>,
+    replacement: String,
+}
+
+fn replace(handle: &mut File, bytes: &[u8]) -> std::io::Result<()> {
+    handle.rewind()?;
+    handle.write_all(bytes)?;
+    handle.set_len(bytes.len() as u64)?;
+    handle.sync_data()
+}
+
+fn commit(changes: &mut [Change], targets: &[Target]) -> Result<(), String> {
+    for index in 0..changes.len() {
+        let change = &mut changes[index];
+        if let Err(error) = replace(&mut change.handle, change.replacement.as_bytes()) {
+            let mut reason = format!("cannot write {}: {error}", targets[index].path.display());
+            for (change, target) in changes[..=index].iter_mut().zip(targets).rev() {
+                if let Err(error) = replace(&mut change.handle, &change.original) {
+                    reason.push_str(&format!("\ncannot restore {}: {error}", target.path.display()));
+                }
+            }
+            return Err(reason);
+        }
+    }
+    Ok(())
+}
+
 struct Target<'a> {
+    identity: same_file::Handle,
     path: PathBuf,
     edits: Vec<(usize, &'a Value)>,
 }
@@ -81,10 +113,18 @@ pub fn run(directory: &Path, args: &Value) -> Result<String, String> {
             shown(directory, path)
         ),
     };
-    let mut done = Vec::new();
+    let mut changes = Vec::new();
+    let mut out = Vec::new();
     for target in &targets {
-        let mut file =
-            TextFile::load(&target.path).map_err(|e| fail(e, target.edits[0].0, &target.path))?;
+        let path = &target.path;
+        let failure = |e| fail(format!("cannot prepare {}: {e}", path.display()), target.edits[0].0, path);
+        let mut handle = File::options().read(true).write(true).open(path).map_err(failure)?;
+        if handle.metadata().map_err(failure)?.permissions().readonly() {
+            return Err(fail("file is read-only".into(), target.edits[0].0, path));
+        }
+        let mut original = Vec::new();
+        handle.read_to_end(&mut original).map_err(failure)?;
+        let mut file = TextFile::decode(path, original.clone()).map_err(|e| fail(e, target.edits[0].0, path))?;
         let before = file.text.lines().count();
         let mut spans = Vec::new();
         let mut replaced = 0;
@@ -92,17 +132,13 @@ pub fn run(directory: &Path, args: &Value) -> Result<String, String> {
             replaced += apply(&mut file.text, &mut spans, edit)
                 .map_err(|e| fail(e, number, &target.path))?;
         }
-        done.push((target, file, before, spans, replaced));
-    }
-    let mut out = Vec::new();
-    for (target, file, before, spans, replaced) in &done {
-        file.save(&target.path)?;
+        changes.push(Change { handle, original, replacement: file.encoded() });
         let lines: Vec<&str> = file.text.lines().collect();
         let mut count = match target.edits.len() {
             1 => "1 edit".to_owned(),
             n => format!("{n} edits"),
         };
-        if *replaced > target.edits.len() {
+        if replaced > target.edits.len() {
             count += &format!(", {replaced} replacements");
         }
         let name = shown(directory, &target.path);
@@ -110,8 +146,9 @@ pub fn run(directory: &Path, args: &Value) -> Result<String, String> {
             "edited {name} ({count}; {before} -> {} lines). Changed lines now:",
             lines.len()
         );
-        out.push(format!("{head}\n{}", changed(&file.text, &lines, spans)));
+        out.push(format!("{head}\n{}", changed(&file.text, &lines, &spans)));
     }
+    commit(&mut changes, &targets)?;
     Ok(out.join("\n\n"))
 }
 
@@ -132,9 +169,11 @@ fn targets<'a>(
                 i + 1
             ))?,
         );
-        match targets.iter_mut().find(|t| t.path == path) {
+        let identity = same_file::Handle::from_path(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        match targets.iter_mut().find(|t| t.identity == identity) {
             Some(target) => target.edits.push((i + 1, edit)),
             None => targets.push(Target {
+                identity,
                 path,
                 edits: vec![(i + 1, edit)],
             }),
@@ -356,4 +395,37 @@ fn missing(text: &str, old: &str) -> String {
         at + 1,
         numbered(&lines, at + 1, to).join("\n")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aliases_share_edits_and_readonly_target_preserves_the_batch() {
+        let root = std::env::temp_dir().join(crate::sessions::id::ascending("edit"));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.txt");
+        let alias = root.join("alias.txt");
+        let other = root.join("b.txt");
+        std::fs::write(&file, "red\ngreen\n").unwrap();
+        std::fs::hard_link(&file, &alias).unwrap();
+        std::fs::write(&other, "apple").unwrap();
+        let permissions = other.metadata().unwrap().permissions();
+        let mut locked = permissions.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&other, locked).unwrap();
+        let mut edits = json!({"edits":[
+            {"path":"a.txt","old":"red","new":"blue"},
+            {"path":"alias.txt","old":"green","new":"white"},
+            {"path":"b.txt","old":"apple","new":"pear"}
+        ]});
+        assert!(run(&root, &edits).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "red\ngreen\n");
+        std::fs::set_permissions(&other, permissions).unwrap();
+        edits["edits"].as_array_mut().unwrap().pop();
+        run(&root, &edits).unwrap();
+        assert_eq!(std::fs::read_to_string(&alias).unwrap(), "blue\nwhite\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

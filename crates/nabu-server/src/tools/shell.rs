@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ncore::core::ir::ToolDef;
+use nabu_route::ir::ToolDef;
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -550,29 +550,8 @@ pub fn contain(child: &Child) {
     contain_handle(child.as_raw_handle());
 }
 
-/// The same for a process known by its handle.
 #[cfg(windows)]
-pub fn contain_handle(handle: std::os::windows::io::RawHandle) {
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
-    };
-    static JOB: LazyLock<usize> = LazyLock::new(|| unsafe {
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
-        SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            (&raw const info).cast(),
-            size,
-        );
-        job as usize
-    });
-    unsafe { AssignProcessToJobObject(*JOB as _, handle as _) };
-}
+pub use nabu_route::cdp::contain_handle;
 
 #[cfg(unix)]
 pub fn contain(_child: &Child) {}

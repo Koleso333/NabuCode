@@ -72,8 +72,11 @@ pub struct Routes {
 /// Hears about a 403 an account got: its email and the error body.
 pub type Reporter = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
 
+pub type AccountTransport = Arc<dyn Fn(&str) -> Arc<dyn ncore::Transport> + Send + Sync>;
+
 /// Serves Gemini-format requests through Google Cloud Code with OAuth accounts and failover.
 pub struct Antigravity {
+    transport: Mutex<Option<AccountTransport>>,
     accounts: Vec<Account>,
     config: Config,
     routes: Mutex<Routes>,
@@ -104,6 +107,7 @@ impl Antigravity {
             config,
             routes: Mutex::default(),
             reporter: Mutex::default(),
+            transport: Mutex::default(),
             state: Mutex::default(),
         }
     }
@@ -113,6 +117,10 @@ impl Antigravity {
     }
 
     /// Bans and verification requests come only as a 403 on a real request, so the caller learns of them here.
+    pub fn set_transport(&self, resolve: AccountTransport) {
+        *self.transport.lock().unwrap() = Some(resolve);
+    }
+
     pub fn set_reporter(&self, reporter: Reporter) {
         *self.reporter.lock().unwrap() = Some(reporter);
     }
@@ -191,7 +199,9 @@ impl Antigravity {
         {
             return Ok(t.value.clone());
         }
-        let fresh = oauth::refresh(Sender::Next(next), account.oauth_refresh_token()).await?;
+        let net = self.transport.lock().unwrap().as_ref().map(|resolve| resolve(&account.email));
+        let sender = net.as_deref().map(Sender::Transport).unwrap_or(Sender::Next(next));
+        let fresh = oauth::refresh(sender, account.oauth_refresh_token()).await?;
         let margin = Duration::from_secs(60);
         let ttl = fresh
             .expires_in
@@ -292,7 +302,12 @@ impl Antigravity {
                     headers: Self::headers(&token, &model),
                     body: body.clone(),
                 };
-                let resp = match next.run(attempt).await {
+                let net = self.transport.lock().unwrap().as_ref().map(|resolve| resolve(&account.email));
+                let result = match net {
+                    Some(net) => net.send(attempt).await.map_err(Error::from),
+                    None => next.run(attempt).await,
+                };
+                let resp = match result {
                     Ok(r) => r,
                     Err(e) => {
                         last_err = Some(e);

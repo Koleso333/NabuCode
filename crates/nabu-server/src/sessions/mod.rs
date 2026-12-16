@@ -9,6 +9,7 @@ mod run;
 mod store;
 mod subagent;
 
+use crate::route::Convert;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -17,11 +18,11 @@ use nabu_protocol::{
     ModelRef, Part, Prompt, PromptPart, CommandPart, Session, SessionStatus, SessionTime, TextPart, ToolState,
     UserMessage,
 };
-use ncore::CancelToken;
+use nabu_route::CancelToken;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
-use crate::models::Models;
+use nabu_route::Models;
 use crate::tools::Jobs;
 use archive::{Archive, Entry};
 pub use interrupt::Interrupt;
@@ -81,6 +82,7 @@ impl Sessions {
             .into_iter()
             .map(|mut doc| {
                 // A session left nameless, by a bug or an older version, keeps the placeholder for good
+                finish_interrupted(&mut doc);
                 let nameless = doc.session.title.trim().is_empty();
                 if nameless {
                     doc.session.title = UNTITLED.into();
@@ -93,6 +95,8 @@ impl Sessions {
                 (doc.session.id.clone(), doc)
             })
             .collect();
+        let queue = docs.iter().filter(|(_, doc)| !doc.queue.is_empty())
+            .map(|(id, doc)| (id.clone(), doc.queue.clone())).collect();
         let jobs = waiting(&store, &docs);
         let sessions = Arc::new(Self {
             store,
@@ -102,6 +106,7 @@ impl Sessions {
             events,
             state: Mutex::new(State {
                 jobs,
+                queue,
                 docs,
                 skill_sources: crate::skills::default_sources(),
                 ..State::default()
@@ -117,7 +122,7 @@ impl Sessions {
             .docs
             .values()
             .map(|d| &d.session)
-            .filter(|s| s.directory == directory && !s.temporary)
+            .filter(|s| crate::projects::same_folder(&s.directory, directory) && !s.temporary)
             .cloned()
             .collect();
         list.sort_by(|a, b| a.id.cmp(&b.id));
@@ -149,7 +154,7 @@ impl Sessions {
         };
         let mut session = self.blank(id, directory, UNTITLED.into(), None);
         (session.no_project, session.temporary) = (no_project, temporary);
-        Ok(self.add(session, tools, chrome))
+        self.add(session, tools, chrome)
     }
 
     /// A session for a subagent of `parent`, in the same directory.
@@ -162,7 +167,7 @@ impl Sessions {
         let parent_session = self.get(parent)?;
         let mut session = self.blank(id::descending("ses"), parent_session.directory, named(title), Some(parent.into()));
         (session.no_project, session.temporary) = (parent_session.no_project, parent_session.temporary);
-        Ok(self.add(session, tools, None))
+        self.add(session, tools, None)
     }
 
     fn blank(&self, id: String, directory: String, title: String, parent_id: Option<String>) -> Session {
@@ -179,15 +184,17 @@ impl Sessions {
         }
     }
 
-    fn add(&self, session: Session, tools: Option<Vec<String>>, chrome: Option<String>) -> Session {
+    fn add(&self, session: Session, tools: Option<Vec<String>>, chrome: Option<String>) -> Result<Session, String> {
         let mut doc = Doc {
             session: session.clone(),
             messages: Vec::new(),
+            queue: Vec::new(),
+            accepted: HashMap::new(),
             tools,
             chrome,
             compact: None,
         };
-        self.store.save(&mut doc);
+        self.store.save_checked(&mut doc).map_err(|e| e.to_string())?;
         self.state
             .lock()
             .unwrap()
@@ -196,7 +203,7 @@ impl Sessions {
         self.emit(Event::SessionUpdated {
             session: session.clone(),
         });
-        session
+        Ok(session)
     }
 
     fn set_tools(&self, id: &str, tools: Option<Vec<String>>) {
@@ -307,7 +314,7 @@ impl Sessions {
                 state
                     .docs
                     .get(*id)
-                    .is_some_and(|d| d.session.directory == directory)
+                    .is_some_and(|d| crate::projects::same_folder(&d.session.directory, directory))
             })
             .map(|id| {
                 (
@@ -333,7 +340,11 @@ impl Sessions {
         let (mut messages, more) = {
             let state = self.state.lock().unwrap();
             let all = &state.docs.get(id).ok_or_else(|| missing(id))?.messages;
-            let end = before.and_then(|b| all.iter().position(|m| m.info.id() == b)).unwrap_or(all.len());
+            if limit == 0 { return Err("The page limit must be positive".into()); }
+            let end = match before {
+                Some(cursor) => all.iter().position(|m| m.info.id() == cursor).ok_or("Unknown history cursor")?,
+                None => all.len(),
+            };
             // A page starts with the user's message of its first turn, so no reply comes without its question
             let mut start = end.saturating_sub(limit);
             while start > 0 && !matches!(all[start].info, Message::User(_)) {
@@ -373,20 +384,19 @@ impl Sessions {
         if self.get(id)?.temporary {
             return Err("a temporary session can't be archived".into());
         }
-        let ids = self.tree(id);
-        ids.iter().for_each(|id| self.stop(id));
-        let mut docs: Vec<Doc> = {
-            let mut state = self.state.lock().unwrap();
-            ids.iter().filter_map(|id| state.docs.remove(id)).collect()
-        };
-        if let Err(e) = self.pack(&mut docs) {
-            let mut state = self.state.lock().unwrap();
-            state.docs.extend(docs.into_iter().map(|doc| (doc.session.id.clone(), doc)));
-            return Err(format!("could not archive the session: {e}"));
+        let mut state = self.state.lock().unwrap();
+        let ids = Self::tree(&state, id);
+        let mut docs = ids.iter().map(|id| state.docs.get(id).cloned().ok_or_else(|| missing(id))).collect::<Result<Vec<_>, _>>()?;
+        self.pack(&mut docs).map_err(|e| format!("could not archive the session: {e}"))?;
+        if let Err(error) = self.store.remove_many(&ids) {
+            self.archive.forget(id).map_err(|rollback| format!("{error}; could not roll back archive: {rollback}"))?;
+            return Err(error.to_string());
         }
+        for id in &ids { state.docs.remove(id); }
+        drop(state);
         let archived = id::now();
         for mut doc in docs {
-            self.store.remove(&doc.session.id);
+            self.stop(&doc.session.id);
             doc.session.time.archived = Some(archived);
             self.emit(Event::SessionUpdated { session: doc.session });
         }
@@ -396,8 +406,8 @@ impl Sessions {
     fn pack(&self, docs: &mut [Doc]) -> std::io::Result<()> {
         let mut files = Vec::new();
         for doc in docs.iter_mut() {
-            self.store.save_checked(doc)?;
-            files.extend(self.store.files_of(&doc.session.id));
+            finish_interrupted(doc);
+            files.extend(self.store.files_of(doc));
         }
         let session = &docs[0].session;
         let entry = Entry {
@@ -407,18 +417,24 @@ impl Sessions {
             updated: session.time.updated,
             zip: String::new(),
         };
-        self.archive.pack(entry, &files)
+        self.archive.pack(entry, docs, &files)
     }
 
     /// Brings an archived session back to the lists with its subagents' sessions.
     pub fn unarchive(&self, id: &str) -> Result<(), String> {
-        let restore = || -> Result<Vec<Doc>, String> {
-            let ids = self.archive.unpack(id, self.store.dir()).map_err(|e| e.to_string())?;
-            ids.iter().map(|id| self.store.load_one(id)).collect()
-        };
-        let docs = restore().map_err(|e| format!("could not unarchive the session: {e}"))?;
-        self.state.lock().unwrap().docs.extend(docs.iter().map(|doc| (doc.session.id.clone(), doc.clone())));
-        self.archive.forget(id);
+        let mut state = self.state.lock().unwrap();
+        if state.docs.contains_key(id) {
+            return Err("The session is already active".into());
+        }
+        let mut docs = self.archive.unpack(id, &self.store).map_err(|e| format!("could not unarchive the session: {e}"))?;
+        for doc in &mut docs {
+            finish_interrupted(doc);
+        }
+        for doc in &docs {
+            if !doc.queue.is_empty() { state.queue.insert(doc.session.id.clone(), doc.queue.clone()); }
+        }
+        state.docs.extend(docs.iter().map(|doc| (doc.session.id.clone(), doc.clone())));
+        drop(state);
         for doc in docs {
             self.emit(Event::SessionUpdated { session: doc.session });
         }
@@ -427,19 +443,19 @@ impl Sessions {
 
     /// Deletes the session with its subagents' sessions.
     pub fn delete(&self, id: &str) -> Result<(), String> {
-        for child in self.children(id) {
-            self.delete(&child)?;
+        let mut state = self.state.lock().unwrap();
+        let ids = Self::tree(&state, id);
+        if !state.docs.contains_key(id) { return Err(missing(id)); }
+        self.store.remove_many(&ids).map_err(|e| e.to_string())?;
+        let docs: Vec<_> = ids.iter().filter_map(|id| state.docs.remove(id)).collect();
+        drop(state);
+        for doc in docs.into_iter().rev() {
+            self.stop(&doc.session.id);
+            if doc.session.no_project && doc.session.parent_id.is_none() {
+                let _ = std::fs::remove_dir_all(&doc.session.directory);
+            }
+            self.emit(Event::SessionDeleted { session: doc.session });
         }
-        self.stop(id);
-        let doc = self.state.lock().unwrap().docs.remove(id).ok_or_else(|| missing(id))?;
-        self.store.remove(id);
-        // Subagents work in their parent's folder
-        if doc.session.no_project && doc.session.parent_id.is_none() {
-            let _ = std::fs::remove_dir_all(&doc.session.directory);
-        }
-        self.emit(Event::SessionDeleted {
-            session: doc.session,
-        });
         Ok(())
     }
 
@@ -472,25 +488,19 @@ impl Sessions {
     }
 
     /// The session with its subagents' sessions at any depth, the session first.
-    fn tree(&self, id: &str) -> Vec<String> {
+    fn tree(state: &State, id: &str) -> Vec<String> {
         let mut ids = vec![id.to_string()];
         let mut next = 0;
         while next < ids.len() {
-            let children = self.children(&ids[next]);
+            let parent = &ids[next];
+            let children: Vec<_> = state.docs.values()
+                .filter(|doc| doc.session.parent_id.as_ref() == Some(parent))
+                .map(|doc| doc.session.id.clone())
+                .collect();
             ids.extend(children);
             next += 1;
         }
         ids
-    }
-
-    fn children(&self, id: &str) -> Vec<String> {
-        let state = self.state.lock().unwrap();
-        state
-            .docs
-            .values()
-            .filter(|d| d.session.parent_id.as_deref() == Some(id))
-            .map(|d| d.session.id.clone())
-            .collect()
     }
 
     pub fn abort(&self, id: &str) {
@@ -500,9 +510,16 @@ impl Sessions {
     }
 
     /// Hands the queued messages to the model now instead of after the step; nothing to do without them.
-    pub fn interrupt(&self, id: &str, message: &str) {
+    pub fn interrupt(self: &Arc<Self>, id: &str, message: &str) {
         let mut state = self.state.lock().unwrap();
         let queued = state.queue.get(id).is_some_and(|queue| queue.iter().any(|prompt| prompt.message_id == message));
+        if queued && !state.running.contains_key(id) {
+            state.interrupting.insert(id.into(), message.into());
+            let prompts = self.take_queue(&mut state, id);
+            drop(state);
+            self.send_queue(prompts);
+            return;
+        }
         let asked = state.asked_compaction.contains(id);
         // Compaction rewrites the history the queue goes into, so a turn's own waits for it; one the person asked for is cancelled
         let Some(interrupt) = state.running.get(id).filter(|_| queued && (asked || !state.compacting.contains_key(id))).cloned() else {
@@ -518,14 +535,32 @@ impl Sessions {
 
     /// Stores the user turn and starts the reply; the reply itself arrives as events.
     pub fn prompt(self: &Arc<Self>, prompt: Prompt) -> Result<(), String> {
+        self.start_prompt(prompt, false)
+    }
+
+    fn start_prompt(self: &Arc<Self>, prompt: Prompt, queued: bool) -> Result<(), String> {
         let id = prompt.session_id.clone();
+        let key = prompt.message_id.clone();
+        let digest = queue::fingerprint(&prompt);
+        self.models.check_enabled(&prompt.model.convert())?;
         let marked = self.marked(&prompt)?;
         let interrupt = Arc::new(Interrupt::default());
         let (directory, user, parts, jobs) = {
             let mut state = self.state.lock().unwrap();
-            if state.running.contains_key(&id) {
-                self.enqueue(&mut state, prompt);
-                return Ok(());
+            let running = state.running.contains_key(&id);
+            let doc = state.docs.get_mut(&id).ok_or_else(|| missing(&id))?;
+            if !queued {
+                if doc.duplicate(&key, &digest)? { return Ok(()); }
+                doc.accepted.insert(key.clone(), digest);
+                if running {
+                    if let Err(error) = self.enqueue(&mut state, prompt) {
+                        state.docs.get_mut(&id).unwrap().accepted.remove(&key);
+                        return Err(error);
+                    }
+                    return Ok(());
+                }
+            } else if running {
+                return Err("Another turn started while draining the queue".into());
             }
             let jobs = self.jobs_of(&mut state, &id);
             let doc = state.docs.get_mut(&id).ok_or_else(|| missing(&id))?;
@@ -551,11 +586,20 @@ impl Sessions {
             if !notes.is_empty() {
                 parts.push(note_part(notes.join("\n"), &id, &user.id));
             }
-            // The first message names a session nobody named yet
-            if doc.messages.is_empty() && doc.session.title == UNTITLED {
-                doc.session.title = named(&title_of(&parts));
-            }
-            let directory = self.store_user(&mut state, &user, &parts, &interrupt);
+            let saved = if queued {
+                let at = doc.queue.iter().position(|item| item.message_id == key).ok_or("Missing queued message")?;
+                Some((at, doc.queue.remove(at)))
+            } else { None };
+            let directory = match self.store_user(&mut state, &user, &parts, &interrupt) {
+                Ok(directory) => directory,
+                Err(error) => {
+                    let doc = state.docs.get_mut(&id).unwrap();
+                    if let Some((at, prompt)) = saved { doc.queue.insert(at, prompt); }
+                    else { doc.accepted.remove(&key); }
+                    return Err(error);
+                }
+            };
+            if queued { self.announce_queue(&state, &id); }
             (directory, user, parts, jobs)
         };
         self.begin(directory, user, parts, jobs, interrupt);
@@ -620,7 +664,7 @@ impl Sessions {
                 jobs.notices().join("\n")
             );
             let parts = vec![note_part(note, id, &user.id)];
-            let directory = self.store_user(&mut state, &user, &parts, &interrupt);
+            let Ok(directory) = self.store_user(&mut state, &user, &parts, &interrupt) else { return; };
             (directory, user, parts, jobs)
         };
         self.begin(directory, user, parts, jobs, interrupt);
@@ -653,21 +697,29 @@ impl Sessions {
         user: &UserMessage,
         parts: &[Part],
         interrupt: &Arc<Interrupt>,
-    ) -> String {
+    ) -> Result<String, String> {
         let id = &user.session_id;
         let doc = state.docs.get_mut(id).expect("checked by the caller");
+        let previous = doc.session.clone();
+        if doc.messages.is_empty() && doc.session.title == UNTITLED {
+            doc.session.title = named(&title_of(parts));
+        }
         doc.session.time.updated = user.time.created;
         doc.messages.push(MessageWithParts {
             info: Message::User(user.clone()),
             parts: parts.to_vec(),
         });
-        self.store.save(doc);
+        if let Err(error) = self.store.save_checked(doc) {
+            doc.session = previous;
+            doc.messages.pop();
+            return Err(error.to_string());
+        }
         state.running.insert(id.clone(), interrupt.clone());
         let session = state.docs[id].session.clone();
         self.emit(Event::SessionUpdated {
             session: session.clone(),
         });
-        session.directory
+        Ok(session.directory)
     }
 
     /// Announces the stored user message and runs the reply.
@@ -764,7 +816,10 @@ impl Sessions {
             if !notes.is_empty() {
                 parts.push(note_part(notes.join("\n"), id, &user.id));
             }
-            let directory = self.store_user(&mut state, &user, &parts, &interrupt);
+            let directory = match self.store_user(&mut state, &user, &parts, &interrupt) {
+                Ok(directory) => directory,
+                Err(error) => return error,
+            };
             (directory, user, parts, jobs)
         };
         let (directory, user, parts, jobs) = started;
@@ -847,7 +902,9 @@ impl Sessions {
                 m.info = info.clone();
             }
             doc.session.time.updated = id::now();
-            self.store.save(doc);
+            if let Err(error) = self.store.save_checked(doc) {
+                self.emit(Event::SessionWarning { session_id: doc.session.id.clone(), message: error.to_string() });
+            }
             doc.session.clone()
         };
         self.emit(Event::MessageUpdated {
@@ -877,8 +934,12 @@ impl Sessions {
         let session = {
             let mut state = self.state.lock().unwrap();
             let doc = state.docs.get_mut(id).ok_or_else(|| missing(id))?;
+            let previous = doc.session.clone();
             change(&mut doc.session);
-            self.store.save(doc);
+            if let Err(error) = self.store.save_checked(doc) {
+                doc.session = previous;
+                return Err(error.to_string());
+            }
             doc.session.clone()
         };
         self.emit(Event::SessionUpdated { session });
@@ -895,6 +956,28 @@ impl Sessions {
 
     fn emit(&self, event: Event) {
         let _ = self.events.send(event);
+    }
+}
+
+fn finish_interrupted(doc: &mut Doc) {
+    let now = id::now();
+    for message in &mut doc.messages {
+        if let Message::Assistant(info) = &mut message.info && info.time.completed.is_none() {
+            info.time.completed = Some(now);
+            info.error = Some(nabu_protocol::MessageError {
+                name: "MessageAbortedError".into(),
+                data: nabu_protocol::ErrorData { message: "Aborted".into() },
+            });
+        }
+        for part in &mut message.parts {
+            let Part::Tool(tool) = part else { continue };
+            let (input, start) = match &tool.state {
+                ToolState::Pending { input, .. } => (input.clone(), now),
+                ToolState::Running { input, time, .. } => (input.clone(), time.start),
+                _ => continue,
+            };
+            tool.state = ToolState::Error { input, error: "Aborted".into(), time: nabu_protocol::Span { start, end: Some(now) } };
+        }
     }
 }
 
@@ -987,6 +1070,10 @@ fn title_of(parts: &[Part]) -> String {
             _ => None,
         })
         .find(|t| !t.trim().is_empty())
+        .or_else(|| parts.iter().find_map(|part| match part {
+            Part::File(file) => file.filename.as_deref(),
+            _ => None,
+        }))
         .unwrap_or("");
     let line = text.trim().lines().next().unwrap_or("").trim();
     match line.char_indices().nth(60) {

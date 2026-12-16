@@ -55,7 +55,11 @@ export function TextBox(props: {
 }) {
   return <input class={`text-box ${props.class ?? ""}`} type={props.type ?? "text"} value={props.value ?? ""} placeholder={props.placeholder} aria-label={props.label}
     spellcheck={false} autocomplete="off" style={{ width: props.width ? `${props.width}px` : undefined }}
-    onChange={event => props.onChange?.(event.currentTarget.value)} onInput={event => props.onInput?.(event.currentTarget.value)}
+    onChange={event => {
+      if (!props.onChange) return;
+      props.onChange(event.currentTarget.value);
+      event.currentTarget.value = props.value ?? "";
+    }} onInput={event => props.onInput?.(event.currentTarget.value)}
     onKeyDown={event => { if (event.key === "Enter") props.onEnter?.(); }} />;
 }
 

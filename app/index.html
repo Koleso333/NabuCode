@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#121212" />
     <title>NabuCode</title>
+    <script src="/startup.js"></script>
     <style>
       html, body, #root { width: 100%; height: 100%; margin: 0; background: #121212; }
       #startup { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: #121212; }
@@ -15,12 +16,13 @@
       #startup circle:nth-child(3) { stroke: #ede8e4; }
       @keyframes pulse { 0%, 100% { opacity: .6; } 50% { opacity: .26; } }
       #startup.leaving { opacity: 0; pointer-events: none; transition: opacity 280ms cubic-bezier(.4, 0, .2, 1); }
-      @media (prefers-color-scheme: light) {
-        html, body, #root, #startup { background: #f8f8f8; }
-        #startup circle:nth-child(1) { stroke: #c7c7c7; }
-        #startup circle:nth-child(2) { stroke: #8f8f8f; }
-        #startup circle:nth-child(3) { stroke: #1d1917; }
+      html[data-mode="light"] {
+        &, & body, & #root, & #startup { background: var(--splash, #f8f8f8); }
+        & #startup circle:nth-child(1) { stroke: #c7c7c7; }
+        & #startup circle:nth-child(2) { stroke: #8f8f8f; }
+        & #startup circle:nth-child(3) { stroke: #1d1917; }
       }
+      html[data-mode="dark"], html[data-mode="dark"] :is(body, #root, #startup) { background: var(--splash, #121212); }
       @media (prefers-reduced-motion: reduce) { #startup svg { animation: none; } }
     </style>
   </head>

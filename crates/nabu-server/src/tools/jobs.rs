@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use chrono::Local;
-use ncore::CancelToken;
-use ncore::core::ir::ToolDef;
+use nabu_route::CancelToken;
+use nabu_route::ir::ToolDef;
 use regex::Regex;
 use serde_json::{Value, json};
 

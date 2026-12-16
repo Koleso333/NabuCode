@@ -74,10 +74,8 @@ impl Sessions {
             return self.prompt(prompt);
         };
         self.marked(&prompt)?;
-        let rest = without_command(prompt.clone());
-        let rest = (!rest.parts.is_empty()).then_some(rest);
         match name.as_str() {
-            "compact" => self.compact(&prompt.session_id, prompt.model, "", rest).await,
+            "compact" => self.compact(&prompt.session_id.clone(), prompt.model.clone(), "", Some(prompt)).await,
             _ => Err(format!("unknown command /{name}")),
         }
     }
@@ -135,7 +133,7 @@ fn command_of(prompt: &Prompt) -> Result<Option<String>, String> {
 }
 
 /// The message without its command: the texts around it join into one, with one space where the command stood.
-fn without_command(mut prompt: Prompt) -> Prompt {
+pub(super) fn without_command(mut prompt: Prompt) -> Prompt {
     let mut parts: Vec<PromptPart> = Vec::new();
     for part in prompt.parts {
         if let PromptPart::Command { .. } = part {

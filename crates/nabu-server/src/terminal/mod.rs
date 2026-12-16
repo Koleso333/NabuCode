@@ -104,6 +104,10 @@ impl Terminals {
         });
         let id = crate::sessions::id::ascending("pty");
         items.insert(id.clone(), terminal.clone());
+        let _ = self.events.send(Event::TerminalCreated {
+            directory: directory.into(),
+            terminal: TerminalInfo { id: id.clone(), number },
+        });
         drop(items);
 
         let (read_done, reading) = std::sync::mpsc::channel::<()>();

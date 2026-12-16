@@ -1,6 +1,6 @@
 //! `skill`: loads the instructions of a skill.
 
-use ncore::core::ir::ToolDef;
+use nabu_route::ir::ToolDef;
 use serde_json::{Value, json};
 
 use super::{def as tool_def, str_arg};

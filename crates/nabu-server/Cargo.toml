@@ -8,21 +8,9 @@ name = "nabu"
 path = "src/main.rs"
 
 [dependencies]
+nabu-route = { path = "../nabu-route" }
 nabu-protocol.workspace = true
 nabu-network.workspace = true
-ncore.workspace = true
-ncore-antigravity.workspace = true
-ncore-claudesub.workspace = true
-ncore-claudeaccchat.workspace = true
-cookie = "0.18.2"
-ncore-chatgptsub.workspace = true
-ncore-zcodeacc.workspace = true
-ncore-grokacc.workspace = true
-ncore-workbuddyacc.workspace = true
-ncore-deepaiacc.workspace = true
-ncore-agentrouter-bp.workspace = true
-ncore-aistudio.workspace = true
-ncore-tokio.workspace = true
 base64 = "0.23.1"
 serde.workspace = true
 serde_json.workspace = true
@@ -33,6 +21,7 @@ getrandom = "0.3"
 sha2 = "0.11.1"
 dirs = "6"
 ignore = "0.4"
+same-file = "1"
 globset = "0.4"
 regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -44,7 +33,6 @@ zip = { version = "9.2.1", default-features = false, features = ["deflate"] }
 similar = "2"
 notify = "8"
 portable-pty = "0.9"
-tokio-tungstenite = "0.29"
 
 [build-dependencies]
 serde_json.workspace = true
@@ -52,7 +40,5 @@ sha2 = "0.11.1"
 zip = { version = "9.2.1", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+nabu-route = { path = "../nabu-route", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_JobObjects", "Win32_Security"] }

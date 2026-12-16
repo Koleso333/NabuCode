@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
-use ncore::core::ir::{Block, Media, MediaSource, ToolDef};
+use nabu_route::ir::{Block, Media, MediaSource, ToolDef};
 use serde_json::{Value, json};
 
 use self::cdp::Chrome;
@@ -16,7 +16,7 @@ use super::web::clip;
 use super::{bool_arg, def, num_arg, opt_str, str_arg};
 
 mod act;
-pub(crate) mod cdp;
+pub(crate) use nabu_route::cdp;
 mod extension;
 mod page;
 mod panel;

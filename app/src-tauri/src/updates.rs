@@ -26,10 +26,10 @@ struct Progress {
     total: Option<u64>,
 }
 
-/// The one-file build carries its server inside and has no installer to update it with
+// Local AlwaysEnd builds must not install a different GUI from the release channel.
 #[tauri::command]
 pub fn updates_supported() -> bool {
-    !cfg!(feature = "embed-server")
+    option_env!("NABUCODE_RELEASE").is_some() && !cfg!(feature = "embed-server")
 }
 
 /// A release newer than this build in the channel; an older channel finds nothing until it overtakes it

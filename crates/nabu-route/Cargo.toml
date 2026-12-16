@@ -1,0 +1,42 @@
+[package]
+name = "nabu-route"
+version.workspace = true
+edition.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+nabu-network.workspace = true
+ncore.workspace = true
+ncore-antigravity.workspace = true
+ncore-claudesub.workspace = true
+ncore-claudeaccchat.workspace = true
+cookie = "0.18.2"
+ncore-chatgptsub.workspace = true
+ncore-zcodeacc.workspace = true
+ncore-grokacc.workspace = true
+ncore-workbuddyacc.workspace = true
+ncore-deepaiacc.workspace = true
+ncore-agentrouter-bp.workspace = true
+ncore-aistudio.workspace = true
+ncore-tokio.workspace = true
+base64 = "0.23.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-std", "io-util", "sync", "time", "process", "fs"] }
+futures-util = "0.3"
+getrandom = "0.3"
+sha2 = "0.11.1"
+dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "gzip", "brotli", "deflate", "charset", "query"] }
+percent-encoding = "2"
+tokio-tungstenite = "0.29"
+
+[dev-dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["test-util"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_JobObjects", "Win32_Security"] }

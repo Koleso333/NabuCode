@@ -3,7 +3,7 @@ import { tr } from "./i18n";
 import { Glyph, IconButton, Press } from "./controls";
 import { connection, connectDirectly } from "./server";
 
-/** everyend built for the side panel of the NabuCode extension in Chrome (`vite build --mode panel`). */
+/** alwaysend built for the side panel of the NabuCode extension in Chrome (`vite build --mode panel`). */
 export const panelMode = import.meta.env.MODE === "panel";
 
 type FoundServer = { port: number; token: string; data: string; version: string };

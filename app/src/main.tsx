@@ -1,4 +1,6 @@
-import { createComputed, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack, type JSX } from "solid-js";
+import { composerIcons } from "./composer-icons";
+import { createSpring } from "./spring";
+import { batch, createComputed, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack, type JSX } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { render } from "solid-js/web";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -15,13 +17,13 @@ import { providersLoaded, providersReady, usageOf, watchProvider } from "./provi
 import { openProviderPage } from "./settings-providers";
 import { chosenEffort, chosenFast, chosenModel, contextOf, effortFor, keyOf, modelRef, pickEffort, pickFast, pickModel } from "./composer-model";
 import { EffortPicker, effortName } from "./effort-picker";
-import { ConfirmDialog, ContextMenu, Glyph, IconButton, MenuItem, Press, SidebarRow, Ring } from "./controls";
-import { SettingsNav, SettingsPanel, type SettingsTab } from "./settings";
+import { closeOnOutside, ConfirmDialog, ContextMenu, createPicker, Glyph, IconButton, MenuItem, Press, SidebarRow, Ring } from "./controls";
+import { shortcutAction, type ShortcutAction, SettingsNav, SettingsPanel, type SettingsTab } from "./settings";
 import { chats, ensureChat, type Attachment } from "./chat/model";
 import { AttachmentTray, DropOverlay, pickFiles, readAttachment, restoreAttachment, readPasted, releaseAttachment, watchFileDrops } from "./attachments";
 import { play } from "./chat/engine";
 import { demoMode, directServer, stopChat } from "./chat/actions";
-import { archiveSession, busy as serverBusy, createSession, deleteSession, interruptSession, openChat, renameSession, queues, recentCount, send as sendToServer, unqueue, serverPath, sessions as serverSessions, watchDirectories } from "./chat/remote";
+import { accepted, nextMessageId, archiveSession, busy as serverBusy, createSession, deleteSession, interruptSession, openChat, renameSession, queues, recentCount, send as sendToServer, unqueue, serverPath, sessions as serverSessions, watchDirectories } from "./chat/remote";
 import { addProject as addServerProject, listBranches, projectsLoaded, removeProject, renameProject, reorderProjects, samePath, serverProjects, switchBranch } from "./projects";
 import { createReorder } from "./reorder";
 import { Scrollbar, type ScrollbarControl } from "./scrollbar";
@@ -29,22 +31,40 @@ import { isHidden, providerIcon, serverModels } from "./catalog";
 import { history, nextScript } from "./chat/scenarios";
 import { Timeline } from "./chat/timeline";
 import { QuestionDock } from "./chat/question";
-import { connectDirectly, onConnected, request, startConnection } from "./server";
+import { LostReply, connectDirectly, onConnected, request, startConnection } from "./server";
 import { ServerBanner } from "./server-banner";
 import { startUpdates, UpdateDialogs } from "./updates";
 import { error, setError, showFailure } from "./errors";
 import { TerminalPanel } from "./terminal-panel";
 import { panelMode, PanelHeader, PanelOffline, panelOffline, panelSession, startPanel } from "./panel";
 import { BrowserPanel } from "./browser-panel";
-import { browserTabsOf, loadBrowserTabs, openBrowserTab } from "./browsers";
+import { ensureBrowser } from "./browsers";
+import { ModelPicker } from "./model-picker";
 import { Selector } from "./selector";
 import { ComposerField, type FieldControl } from "./composer-field";
 import { hasContent, marksOf, piecesOf, plainText, prepend, type Piece } from "./marks";
-import { draftOf, keepDraft, restoreFiles } from "./drafts";
+import { draftOf, keepDraft, restoreFiles, finishDraft, holdDraft, mergeDraft, recoverDrafts, watchDraft, withDraft } from "./drafts";
 import { DiffView, FilePanel, type FilesTab, type OpenedDiff } from "./file-panel";
 import { loadTerminals, openTerminal, terminalsOf } from "./terminals";
 import "./chat/chat.css";
 import "./styles.css";
+
+function CoderMenu() {
+  const [open, setOpen] = createSignal(false);
+  let trigger!: HTMLDivElement;
+  return <div class="coder-menu" ref={trigger}>
+    <Press class="coder-trigger" label="Coder" selected={open()} onClick={() => setOpen(!open())}>
+      <span>Coder</span><Glyph name="chevron-down" size={14} />
+    </Press>
+    <Show when={open()}>
+      <div class="popup picker panel-frame" ref={el => closeOnOutside(el, trigger, () => setOpen(false))}>
+        <Press label="Coder" class="selector-row" onClick={() => setOpen(false)}>
+          <span>Coder</span><Glyph name="check-small" size={16} />
+        </Press>
+      </div>
+    </Show>
+  </div>;
+}
 
 type Panel = "model" | "project" | "branch" | "usage" | "effort";
 
@@ -156,7 +176,7 @@ function App() {
   // The folder a new chat goes to: the one picked, else the last one used, else the first project, else Home
   const [chosenProject, setProject] = createSignal<Project | null>(demo().projects[0] ?? null);
   const [startFolder, setStartFolder] = createSignal<Project | null>(null);
-  const lastProjectKey = "everyend-project";
+  const lastProjectKey = "alwaysend-project";
   const lastProject = localStorage.getItem(lastProjectKey);
   createEffect(() => { if (!demoMode && chosenProject()) localStorage.setItem(lastProjectKey, chosenProject()!.path); });
   const project = () => chosenProject()
@@ -189,9 +209,10 @@ function App() {
   const viewedBusy = () => !!viewedChat() && !!chats[viewedChat()!]?.busy;
   const queued = () => session() && !agentChat() ? queues[session()!.id] ?? [] : [];
   // Rows of 28px with 4px between and after them, under a 5px top inset; more than three scroll
-  const queueHeight = () => queued().length ? 5 + Math.min(queued().length, 3) * 32 : 0;
+  const queueHeight = () => queued().length ? 5 + Math.min(queued().length, Math.max(1, Math.min(3, Math.floor((roomHeight() - 150) / 32)))) * 32 : 0;
   // A subagent runs on its parent's model; the composer shows it read-only
   const shownModel = () => {
+    if (!historyReady()) return { ...noModel(), name: tr().common.loading };
     const name = agentChat() && chats[agentChat()!]?.messages.findLast(message => message.model)?.model;
     return availableModels().find(item => item.name === name) ?? model();
   };
@@ -201,6 +222,12 @@ function App() {
   const [windowSize, setWindowSize] = createSignal({ width: innerWidth, height: innerHeight });
   const [maximized, setMaximized] = createSignal(false);
   const [panel, setPanel] = createSignal<Panel | null>(null);
+  const showPicker = (kind: Panel) => createPicker(() => panel() === kind ? kind : null);
+  const modelOpen = showPicker("model");
+  const projectOpen = showPicker("project");
+  const branchOpen = showPicker("branch");
+  const effortOpen = showPicker("effort");
+  const usageOpen = showPicker("usage");
   const [branches, setBranches] = createSignal<string[]>([]);
   const [branchError, setBranchError] = createSignal("");
   const [newProjectOpen, setNewProjectOpen] = createSignal(false);
@@ -213,14 +240,14 @@ function App() {
   const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("general");
   const chatId = () => session()?.id ?? null;
   // No cached list and the providers are not checked yet: the model button waits
-  const modelLoading = () => !demoMode && !availableModels().length && !providersReady();
+  const modelLoading = () => !historyReady() || !demoMode && !availableModels().length && !providersReady();
   // Shown while the list is empty: nothing from the server yet, or no models at all
   const noModel = (): Model => ({
     id: "", name: providersReady() ? tr().composer.noModel : tr().common.loading, provider: { id: "", name: "", icon: providerIcon("") },
     efforts: [], fast: false, context: 0, images: true,
   });
-  const model = createMemo(() => chosenModel(chatId(), availableModels()) ?? noModel());
-  const effort = () => chosenEffort(chatId(), model());
+  const model = createMemo(() => chosenModel(chatId(), chatId() ? availableModels() : availableModels().filter(item => !isHidden(item))) ?? noModel());
+  const effort = () => historyReady() ? chosenEffort(chatId(), model()) : undefined;
   const fast = () => chosenFast(chatId(), model());
   const [contextEstimate] = createResource(() => {
     const id = chatId();
@@ -273,7 +300,8 @@ function App() {
   const [draft, setDraft] = createSignal<Piece[]>([]);
   const [attachments, setAttachments] = createSignal<Attachment[]>([]);
   const [dragging, setDragging] = createSignal(false);
-  const [fieldHeight, setFieldHeight] = createSignal(36);
+  const [targetHeight, setFieldHeight] = createSignal(39);
+  const fieldHeight = createSpring(targetHeight, .24);
   const [projectsVisible, setProjectsVisible] = createSignal(true);
   const [recentVisible, setRecentVisible] = createSignal(true);
   const [contextMenu, setContextMenu] = createSignal<{ x: number; y: number; project?: Project; chat?: Session; list?: ChatList } | null>(null);
@@ -281,32 +309,41 @@ function App() {
   const [renamingChat, setRenamingChat] = createSignal<{ id: string; list: ChatList } | null>(null);
   const [removingChat, setRemovingChat] = createSignal<{ chat: Session; removal: ChatRemoval } | null>(null);
   const [openProjects, setOpenProjects] = createSignal(new Set<string>(demo().projects.slice(0, 2).map(item => item.path)));
-  const [fontReady, setFontReady] = createSignal(false);
   let localSession = 0;
   let mirror!: HTMLDivElement;
   let composerField!: FieldControl;
   let filePicker!: HTMLInputElement;
   let composerScroll: ScrollbarControl | undefined;
   let workspace!: HTMLDivElement;
-  let themeKey: { text: string; target: HTMLElement | null; used: boolean } | undefined;
+  let themeKey = false;
   const appWindow = "__TAURI_INTERNALS__" in window ? getCurrentWindow() : null;
-  const limit = createMemo(() => Math.max(244, Math.min(480, windowSize().width - 450)));
+  const filesShown = () => !!filesTab() && !settingsOpen() && !demoMode && !!activeProject().path;
+  const browserShown = () => browserOpen() && !!chatId() && !settingsOpen() && !demoMode;
+  const limit = createMemo(() => {
+    const reserve = filesShown() && browserShown() ? 540 : 450;
+    return Math.max(244, Math.min(480, windowSize().width - reserve));
+  });
   const sidebarWidth = createMemo(() => Math.min(limit(), Math.max(244, preferredSidebar())));
   const visibleSidebar = createMemo(() => sidebarOpen() ? sidebarWidth() : 0);
-  const filesShown = () => !!filesTab() && !demoMode && !!activeProject().path;
-  const browserShown = () => browserOpen() && !demoMode;
-  // The chat keeps at least 420px; when the window is too narrow, the panels shrink below their own minimums
-  const panelRoom = createMemo(() => Math.max(0, windowSize().width - visibleSidebar() - 420));
+  const panelRoom = createMemo(() => {
+    const available = windowSize().width - visibleSidebar();
+    const minimum = (filesShown() ? 160 : 0) + (browserShown() ? 180 : 0);
+    return Math.max(0, available - 420, Math.min(minimum, available - 300));
+  });
   const wantedBrowser = () => browserShown() ? Math.max(360, preferences.browserWidth) : 0;
   const wantedFiles = () => filesShown() ? Math.max(300, Math.min(640, preferences.filesWidth)) : 0;
   const panelScale = createMemo(() => Math.min(1, panelRoom() / Math.max(1, wantedBrowser() + wantedFiles())));
-  const visibleBrowser = createMemo(() => Math.round(wantedBrowser() * panelScale()));
-  const visibleFiles = createMemo(() => Math.round(wantedFiles() * panelScale()));
+  const visibleBrowser = createMemo(() => {
+    const width = Math.round(wantedBrowser() * panelScale());
+    if (!filesShown() || !browserShown()) return width;
+    return Math.min(panelRoom() - 120, Math.max(120, width));
+  });
+  const visibleFiles = createMemo(() => panelScale() < 1 ? panelRoom() - visibleBrowser() : wantedFiles());
   const fitBrowser = (width: number) => Math.round(Math.max(360, Math.min(width, panelRoom() - visibleFiles())));
   const fitFiles = (width: number) => Math.round(Math.max(300, Math.min(width, 640, panelRoom() - visibleBrowser())));
   const workspaceWidth = createMemo(() => windowSize().width - visibleSidebar() - visibleFiles() - visibleBrowser());
-  const composerWidth = createMemo(() => Math.min(662, workspaceWidth() - (panelMode ? 24 : 50)));
-  const composerLeft = createMemo(() => (workspaceWidth() - composerWidth()) / 2 + (sidebarOpen() && workspaceWidth() >= 712 ? 1 : 0));
+  const composerWidth = createMemo(() => Math.min(706, workspaceWidth() - (panelMode || workspaceWidth() < 560 ? 24 : 50)));
+  const composerLeft = createMemo(() => (workspaceWidth() - composerWidth()) / 2);
   const composerRight = createMemo(() => workspaceWidth() - composerWidth() - composerLeft());
   const projectChoices = createMemo(() => demoMode
     ? [...demo().projectChoices, ...addedProjects().filter(item => !demo().projectChoices.some(project => project.path === item.path))]
@@ -320,7 +357,7 @@ function App() {
   // A row keeps its object while the list reorders, so its spinner is not rebuilt by every server update
   const [listed, setListed] = createStore<Session[]>([]);
   createComputed(() => setListed(reconcile(demoMode ? [...demo().sessions, ...localSessions()] : Object.values(serverSessions)
-    .filter(item => !item.parentID && !item.time.archived)
+    .filter(item => !item.parentID && !item.time.archived && !item.temporary)
     .sort((a, b) => b.time.updated - a.time.updated)
     .map(item => ({
       id: item.id, title: item.title, busy: !!serverBusy[item.id],
@@ -342,18 +379,13 @@ function App() {
   const sidebarProjects = createMemo(() => projectChoices().filter(item => sessionsByProject().has(item.path)));
   const projectDrag = createReorder({ keys: () => sidebarProjects().map(item => item.path), onMove: moveProject });
 
-  function measureText(value: string) {
-    const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d")!;
-    context.font = "500 15px Geist";
-    return Math.ceil(context.measureText(value).width);
-  }
   const showBranch = () => !session() && !!activeProject().branch;
   createEffect(() => { document.documentElement.dataset.marks = preferences.markStyle; });
-  const terminalShown = () => terminalOpen() && !demoMode && !!activeProject().path;
+  const terminalShown = () => terminalOpen() && !settingsOpen() && !demoMode && !!activeProject().path;
   // The chat keeps at least 220px under the title bar
-  const fitTerminal = (height: number) => Math.round(Math.max(120, Math.min(height, windowSize().height - 35 - 220)));
+  const fitTerminal = (height: number) => Math.round(Math.max(120, Math.min(height, windowSize().height - 35 - (attachments().length ? 284 : 220))));
   const terminalHeight = createMemo(() => fitTerminal(preferences.terminalHeight));
+  function roomHeight() { return windowSize().height - 35 - (terminalShown() ? terminalHeight() : 0); }
   // A chat switched to or created with the panel open gets a tab, as opening the panel would give
   createEffect(on(chatId, id => { if (id && browserShown()) openFirstBrowserTab(id); }));
   createEffect(on(() => activeProject().path, path => {
@@ -364,30 +396,16 @@ function App() {
       if (terminalShown() && activeProject().path === path && !terminalsOf(path).length) newTerminal();
     }).catch(() => {});
   }));
-  const chipWidth = createMemo(() => { fontReady(); return Math.min(composerWidth(), 10 + measureText(activeProject().name) + 28 + (showBranch() ? 14 + measureText(activeProject().branch) + 27 : 0)); });
-  const titleWidth = createMemo(() => {
-    fontReady();
-    if (!session()) return 0;
-    const width = windowSize().width;
-    // The explorer sits 5px after the centred title and stops a tools gap (11px) before the tools
-    const toolsLeft = width - 145 - (4 * 31 + 3 * 11);
-    const room = (toolsLeft - 11 - 49 - 5 - width / 2) * 2;
-    return Math.min(measureText(viewTitle()), Math.max(0, room));
-  });
-  const titlebarStyle = createMemo(() => ({
-    "--search-left": `${session() ? windowSize().width / 2 - titleWidth() / 2 - 5 - (21 + measureText(tr().window.search)) : windowSize().width / 2 - 66}px`,
-    "--search-width": `${session() ? 21 + measureText(tr().window.search) : 77}px`,
-    "--explorer-left": `${windowSize().width / 2 + (session() ? titleWidth() / 2 + 5 : 17)}px`,
-    "--title-width": `${titleWidth()}px`,
-  }));
-
   function resizeField() {
     if (!mirror?.isConnected || !workspace) return;
     const measured = mirror.getBoundingClientRect().height;
-    setFieldHeight(16 + Math.min(measured, workspace.clientHeight - 140 - queueHeight()));
+    const space = workspace.clientHeight - (attachments().length ? 206 : 95) - queueHeight();
+    const available = session() ? workspace.clientHeight / 2 : workspace.clientHeight / 2 + 28 - (workspaceWidth() <= 490 ? 68 : 40);
+    const lines = Math.floor((Math.min(space, available) - 18) / 21);
+    setFieldHeight(18 + Math.max(21, Math.min(measured, lines * 21)));
     requestAnimationFrame(() => composerScroll?.update());
   }
-  createEffect(() => { draft(); composerWidth(); windowSize(); settingsOpen(); queueHeight(); requestAnimationFrame(resizeField); });
+  createEffect(() => { draft(); session(); attachments(); composerWidth(); roomHeight(); settingsOpen(); queueHeight(); requestAnimationFrame(resizeField); });
 
   function newSession() {
     closeSettings();
@@ -411,9 +429,14 @@ function App() {
     setPanel(null);
     setError(null);
   }
-  async function addAttachments(pending: Promise<Attachment[]>) {
-    const read = await pending;
-    if (read.length) setAttachments(list => [...list, ...read]);
+  async function addAttachments(pending: Promise<Attachment[]>, key = draftKey()) {
+    const read = await pending.catch(error => { showFailure(error); return []; });
+    if (!read.length) return;
+    if (key === draftKey()) setAttachments(list => [...list, ...read]);
+    else {
+      mergeDraft(key, [], read);
+      read.forEach(releaseAttachment);
+    }
   }
   function removeAttachment(id: string) {
     const removed = attachments().find(item => item.id === id);
@@ -424,40 +447,65 @@ function App() {
     attachments().forEach(releaseAttachment);
     setAttachments([]);
   }
-  const attachFiles = () => void addAttachments(pickFiles(() => filePicker.click()));
+  let pickerKey = "";
+  const attachFiles = () => void addAttachments(pickFiles(() => {
+    pickerKey = draftKey();
+    filePicker.click();
+  }));
   // Each chat keeps what was typed in it, and a new chat one per project; they live through restarts
   const draftKey = createMemo(() => session()?.id ?? `new:${serverPath(project().path).toLowerCase()}`);
-  let restoring: string | undefined;
-  const keepCurrent = (key: string) => keepDraft(key, draft(), restoring === key ? undefined : attachments());
-  createEffect(on(draftKey, (key, previous) => {
-    if (previous !== undefined) keepCurrent(previous);
-    clearAttachments();
+  const [restoring, setRestoring] = createSignal(false);
+  const [editedId, setEditedId] = createSignal<string>();
+  let restoreVersion = 0;
+  function restoreDraft(key: string) {
+    if (key !== draftKey()) return;
+    const version = ++restoreVersion;
     const saved = draftOf(key);
-    restoring = saved?.files.length ? key : undefined;
-    setDraft(saved?.pieces ?? []);
-    if (!saved?.files.length) return;
-    void restoreFiles(saved.files).then(files => {
-      if (restoring !== key) return files.forEach(releaseAttachment);
-      restoring = undefined;
-      setAttachments(list => [...files, ...list]);
+    batch(() => {
+      clearAttachments();
+      setEditedId(saved?.editedId);
+      setRestoring(!!saved?.files.length);
+      setDraft(saved?.pieces ?? []);
     });
-  }));
-  createEffect(on([draft, attachments], () => keepCurrent(untrack(draftKey)), { defer: true }));
+    if (saved?.files.length) void restoreFiles(saved.files).then(files => {
+      if (version !== restoreVersion) return files.forEach(releaseAttachment);
+      batch(() => {
+        setRestoring(false);
+        setAttachments(list => [...files, ...list]);
+      });
+    });
+  }
+  createEffect(on(draftKey, restoreDraft));
+  onCleanup(watchDraft(draftKey, () => restoreDraft(draftKey())));
+  createEffect(on([draft, attachments, editedId, restoring], () => {
+    try { keepDraft(draftKey(), draft(), restoring() ? undefined : attachments(), editedId()); }
+    catch (error) { showFailure(error); }
+  }, { defer: true }));
+  const recover = () => recoverDrafts(accepted, restoreDraft);
+  onCleanup(onConnected(recover));
+  createEffect(on(chatId, () => setOpenedDiff(null)));
+  createEffect(() => {
+    const id = chatId();
+    if (!demoMode && id && (!serverSessions[id] || serverSessions[id].time.archived)) untrack(newSession);
+  });
+  function historyReady() { return demoMode || !chatId() || !!chats[chatId()!]?.ready; }
+  const composerVisible = () => !settingsOpen() && !agentChat() && !pendingAsk() && !openedDiff() && !panelOffline() && !document.querySelector('[aria-modal="true"]');
   const attachmentProblem = (file: Attachment) => file.image && !model().images ? tr().attachments.unsupported : undefined;
-  const canSend = () => !agentChat() && (panelMode || !!activeProject().path) && (hasContent(draft()) || attachments().length > 0) && !attachments().some(attachmentProblem);
+  const canSend = () => historyReady() && !!model().id && !restoring() && !agentChat() && (panelMode || !!activeProject().path) && (hasContent(draft()) || attachments().length > 0) && !attachments().some(attachmentProblem);
   // A command runs on a chat that exists and is quiet; otherwise its mark turns red and nothing is sent
   const commandsWork = () => !!session() && !viewedBusy();
   const [commandRefused, setCommandRefused] = createSignal(false);
+  const stopping = () => viewedBusy() && (demoMode || !canSend());
   function send() {
     const pieces = draft();
     const text = plainText(pieces).trim();
     const files = attachments();
     // The server queues what is sent while the chat answers; the demo has no queue
-    if (!canSend() || (demoMode && chatBusy())) return;
+    if (!composerVisible() || !canSend() || (demoMode && chatBusy())) return;
     if (!commandsWork() && marksOf(pieces).some(mark => mark.kind === "command")) return void setCommandRefused(true);
     // Taken before a new session opens: opening one releases the files left in the composer
+    if (!demoMode) return sendRemote(pieces, files);
     setAttachments([]);
-    if (!demoMode) return void sendRemote(pieces, files);
     let target = session();
     if (!target) {
       const next = { id: `local-${++localSession}`, project: project(), title: text.split("\n")[0] || files[0].name };
@@ -471,45 +519,86 @@ function App() {
     setDraft([]);
     void play(target.id, text, nextScript(), { model: model().name, attachments: files });
   }
-  async function sendRemote(pieces: Piece[], files: Attachment[]) {
-    // A new chat is sent with what the composer showed before it existed
-    const ref = modelRef(chatId(), model());
-    let target = session();
-    setDraft([]);
-    try {
-      // A model from the saved list waits for the providers to be checked, and is refused if they no longer offer it
-      await providersLoaded();
-      if (!availableModels().some(item => item.provider.id === ref.providerID && item.id === ref.modelID)) throw new Error(tr().composer.modelGone);
-      if (!target) {
-        const created = await (panelMode ? createSession("", panelSession()) : createSession(project().path));
-        target = { id: created.id, title: created.title, project: project() };
-        setOpenProjects(paths => new Set([...paths, target!.project.path]));
+  const creating = new Map<string, Promise<Session>>();
+  function startSession(key: string, origin: Project) {
+    const pending = creating.get(key);
+    if (pending) return pending;
+    const creation = (panelMode ? createSession("", panelSession()) : createSession(origin.path)).then(created => {
+      if (!panelMode && !samePath(created.directory, origin.path)) throw new Error(created.directory);
+      const target = { id: created.id, title: created.title, project: origin };
+      if (draftKey() === key) {
+        const typed = draft();
+        const files = attachments();
+        if (hasContent(typed) || files.length) {
+          keepDraft(created.id, typed, files);
+          keepDraft(key, [], []);
+        }
+        setOpenProjects(paths => new Set([...paths, origin.path]));
         setProjectsVisible(true);
         openSession(target);
       }
-      const queuedId = editedId();
-      setEditedId(undefined);
-      await sendToServer(target.id, { pieces, files, model: ref, queuedId });
-    } catch (cause) {
-      // A failed command has already let the rest of its message go on
-      const sent = marksOf(pieces).some(mark => mark.kind === "command");
-      if (!sent && !hasContent(draft())) setDraft(pieces);
-      if (!sent && !attachments().length) setAttachments(files);
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
+      return target;
+    }).finally(() => creating.delete(key));
+    creating.set(key, creation);
+    return creation;
   }
-  // Sent again while the chat still answers, an edited message returns to its place in the queue
-  const [editedId, setEditedId] = createSignal<string>();
-  createEffect(on(() => session()?.id, () => setEditedId(undefined), { defer: true }));
-  // The queued message goes back to the composer ahead of whatever is typed there
+
+  function sendRemote(pieces: Piece[], files: Attachment[]) {
+    const key = draftKey();
+    const origin = { ...activeProject() };
+    const current = session();
+    const ref = modelRef(chatId(), model());
+    const messageId = editedId() ?? nextMessageId();
+    let update: ReturnType<typeof holdDraft>;
+    try { update = holdDraft(messageId, key, pieces, files, editedId()); }
+    catch (error) { showFailure(error); return; }
+    batch(() => {
+      setEditedId(undefined);
+      setAttachments([]);
+      setDraft([]);
+    });
+    const ready = () => providersLoaded().then(() => {
+      if (!availableModels().some(item => item.provider.id === ref.providerID && item.id === ref.modelID)) throw new Error(tr().composer.modelGone);
+      return current ?? startSession(key, origin);
+    });
+    void withDraft(messageId, async () => {
+      let submitted = false;
+      try {
+        const target = await ready();
+        update(target.id);
+        await sendToServer(target.id, { pieces, files, model: ref, messageId, submitting: parts => {
+          update(target.id, parts);
+          submitted = true;
+        } });
+        finishDraft(messageId, false);
+      } catch (error) {
+        files.forEach(releaseAttachment);
+        if (!submitted || !(error instanceof LostReply)) {
+          const savedKey = finishDraft(messageId, true);
+          if (savedKey) restoreDraft(savedKey);
+        }
+        if (!(error instanceof DOMException && error.name === "AbortError")) showFailure(error);
+      }
+    }).catch(showFailure);
+  }
+
   async function editQueued(prompt: Prompt) {
-    const taken = await unqueue(prompt.sessionID, prompt.messageID);
-    if (!taken) return;
-    setEditedId(taken.messageID);
-    setDraft(typed => prepend(piecesOf(taken.parts), typed));
-    const files = await Promise.all(taken.parts.flatMap(part => part.type === "file" ? [restoreAttachment(part).catch(() => null)] : []));
-    setAttachments(list => [...files.filter(file => !!file), ...list]);
-    composerField?.focus();
+    const key = prompt.sessionID;
+    const files: Attachment[] = [];
+    try {
+      for (const part of prompt.parts) if (part.type === "file") {
+        const url = part.url.startsWith("attachment:") ? "/file?session=" + encodeURIComponent(key) + "&name=" + encodeURIComponent(part.url.slice(11)) : part.url;
+        files.push(await restoreAttachment({ ...part, url }));
+      }
+      const taken = await unqueue(key, prompt.messageID);
+      if (!taken) return;
+      mergeDraft(key, piecesOf(taken.parts), files, taken.messageID);
+      if (draftKey() === key) {
+        restoreDraft(key);
+        composerField?.focus();
+      }
+    } catch (error) { showFailure(error); }
+    finally { files.forEach(releaseAttachment); }
   }
   function openAgentChat(id: string) {
     if (!demoMode) openChat(id);
@@ -556,6 +645,7 @@ function App() {
   // Settings show the sidebar; leaving them brings back what was there before
   let sidebarBeforeSettings = false;
   function openSettings() {
+    setOpenedDiff(null);
     setPanel(null);
     if (!settingsOpen()) sidebarBeforeSettings = sidebarOpen();
     setSidebarOpen(true);
@@ -579,37 +669,54 @@ function App() {
     if (removingChat()) setRemovingChat(null);
   });
   function togglePanel(next: Panel) { setPanel(panel() === next ? null : next); }
-  // The effort popup is centred over its button, which moves with the model name
-  const [effortCenter, setEffortCenter] = createSignal(0);
-  function openEffort() {
-    const trigger = document.querySelector<HTMLElement>(".effort-trigger")!;
-    const box = trigger.getBoundingClientRect();
-    setEffortCenter(box.left + box.width / 2 - trigger.closest(".composer-controls")!.parentElement!.getBoundingClientRect().left);
-    togglePanel("effort");
-    keepEffortInside();
-  }
-  // In a narrow window the centred popup would run past the edge
-  function keepEffortInside() {
-    const box = document.querySelector(".effort-anchor .popup")?.getBoundingClientRect();
-    if (!box) return;
-    const margin = 8;
-    const shift = Math.max(margin - box.left, 0) || Math.min(innerWidth - margin - box.right, 0);
-    if (shift) setEffortCenter(center => center + shift);
-  }
+  function openEffort() { togglePanel("effort"); }
+  createEffect(() => {
+    const kind = panel();
+    if (!kind || settingsOpen()) return;
+    const align = () => {
+      const anchor = workspace.querySelector<HTMLElement>(".popup-anchor:not([inert])");
+      const trigger = workspace.querySelector<HTMLElement>(`button[data-panel-trigger="${kind}"]`);
+      if (!trigger || !anchor) return;
+      const bounds = workspace.getBoundingClientRect();
+      const rect = trigger.getBoundingClientRect();
+      const center = rect.left - bounds.left + rect.width / 2;
+      const above = rect.top - bounds.top - 18;
+      const below = bounds.bottom - rect.bottom - 18;
+      const down = workspace.classList.contains("home") && (below >= 150 || below > above);
+      anchor.style.left = Math.max(8, Math.min(center - anchor.offsetWidth / 2, bounds.width - anchor.offsetWidth - 8)) + "px";
+      anchor.style.top = down ? rect.bottom - bounds.top + 10 + "px" : "";
+      anchor.style.bottom = down ? "" : bounds.bottom - rect.top + 10 + "px";
+      anchor.style.setProperty("--picker-room", Math.max(80, down ? below : above) + "px");
+    };
+    const observer = new ResizeObserver(align);
+    observer.observe(workspace);
+    const frame = requestAnimationFrame(() => {
+      align();
+      workspace.querySelector<HTMLInputElement>(".popup-anchor:not([inert]) input")?.focus({ preventScroll: true });
+      for (const element of workspace.querySelectorAll(".composer, .composer-controls, .composer-controls button, .popup-anchor")) observer.observe(element);
+    });
+    onCleanup(() => { cancelAnimationFrame(frame); observer.disconnect(); });
+  });
   // The list opens once it is loaded: the popup takes its height from the first rows it shows
+  let branchPath = "";
+  createEffect(on(() => activeProject().path, () => {
+    branchPath = "";
+    if (panel() === "branch") closePanel(false);
+  }));
   async function openBranches() {
     if (panel() === "branch") return closePanel();
-    const list = await listBranches(activeProject().path).catch((cause: Error) => void setError(cause.message));
-    if (!list) return;
+    const path = branchPath = activeProject().path;
+    const list = await listBranches(path).catch((cause: Error) => void setError(cause.message));
+    if (!list || path !== branchPath || settingsOpen() || session()) return;
     setBranches(list);
     setBranchError("");
     setPanel("branch");
   }
   // A failed switch leaves the branch as it was and the list open with git's message
   async function chooseBranch(branch: string) {
-    if (branch === activeProject().branch) return closePanel();
+    if (branchPath !== activeProject().path || branch === activeProject().branch) return closePanel();
     try {
-      await switchBranch(activeProject().path, branch);
+      await switchBranch(branchPath, branch);
       closePanel();
     } catch (cause) {
       setBranchError(cause instanceof Error ? cause.message : String(cause));
@@ -635,7 +742,8 @@ function App() {
     if (!previous) return;
     setPanel(null);
     if (restoreFocus) requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>(`[data-panel-trigger="${previous}"]`)?.focus();
+      if (panel()) return;
+      document.querySelector<HTMLElement>(`button[data-panel-trigger="${previous}"]`)?.focus();
     });
   }
   async function openProject(path = activeProject().path) {
@@ -649,7 +757,6 @@ function App() {
   function dismissOutside(event: PointerEvent) {
     if (panel() && !(event.target as HTMLElement).closest(".popup, [data-panel-trigger]")) closePanel(false);
   }
-  // Opening the panel of a project without terminals starts one
   function toggleFiles(tab: FilesTab) {
     setFilesTab(filesShown() && filesTab() === tab ? null : tab);
   }
@@ -661,7 +768,7 @@ function App() {
   }
   // The browser of a chat without tabs starts an empty one
   function openFirstBrowserTab(id: string) {
-    void loadBrowserTabs(id).then(() => { if (!browserTabsOf(id).length) return openBrowserTab(id); }).catch(showFailure);
+    void ensureBrowser(id).catch(showFailure);
   }
   function toggleTerminal() {
     if (terminalShown()) return setTerminalOpen(false);
@@ -672,47 +779,58 @@ function App() {
     setTerminalOpen(true);
     void openTerminal(activeProject().path).catch(showFailure);
   }
+  const commands: Record<ShortcutAction, () => void> = {
+    openSettings, toggleSidebar: () => setSidebarOpen(value => !value), openProject: openNewProject,
+    newSession, toggleChanges: () => toggleFiles("changes"), toggleFileTree: () => toggleFiles("files"),
+    chooseModel: () => { if (composerVisible() && !modelLoading()) togglePanel("model"); },
+    nextEffort: () => {
+      const levels = model().efforts;
+      if (composerVisible() && !modelLoading() && levels.length) pickEffort(chatId(), model(), levels[(levels.indexOf(effort() ?? "") + 1) % levels.length]);
+    },
+    toggleTerminal, newTerminal,
+    focusInput: () => { if (composerVisible()) composerField.focus(); },
+    attachFile: () => { if (composerVisible()) attachFiles(); },
+  };
   function keyDown(event: KeyboardEvent) {
+    if (event.defaultPrevented || panelOffline()) return;
+    if (document.querySelector('[aria-modal="true"]')) {
+      if (event.key === "Escape") { setNewProjectOpen(false); setRenaming(null); }
+      return;
+    }
+    if (settingsOpen() && event.key !== "Escape") return;
     if (event.code === "KeyT" && !event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing && !newProjectOpen() && !renaming()) {
       const active = document.activeElement;
       const typed = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? !active.readOnly && !active.disabled : active instanceof HTMLElement && active.isContentEditable;
-      const target = typed ? active as HTMLElement : null;
-      themeKey = { text: event.key, target, used: false };
-      if (target) event.preventDefault();
+      if (typed) return;
+      themeKey = true;
       return;
     }
     if (themeKey && (event.key === "ArrowRight" || event.key === "ArrowLeft") && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
       event.preventDefault();
-      themeKey.used = true;
       const current = themeIds.indexOf(previewedTheme());
       previewTheme({ theme: themeIds[(current + (event.key === "ArrowRight" ? 1 : themeIds.length - 1)) % themeIds.length] });
       return;
     }
     if (themeKey && event.code === "KeyD" && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      themeKey.used = true;
       previewTheme({ theme: "oc-2" });
       return;
     }
     if (themeKey && !event.repeat) finishThemeKey();
-    if (!demoMode && !panelMode && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.code === "Backquote") { event.preventDefault(); toggleTerminal(); }
-    if (!demoMode && !panelMode && event.ctrlKey && event.altKey && !event.metaKey && !event.shiftKey && event.code === "KeyT") { event.preventDefault(); newTerminal(); }
-    if (event.code === "KeyU" && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !agentChat()) { event.preventDefault(); attachFiles(); }
+    const action = shortcutAction(event);
+    if (action && (!panelMode || ["focusInput", "attachFile", "chooseModel", "nextEffort", "newSession"].includes(action))) {
+      if (demoMode && ["toggleChanges", "toggleFileTree", "toggleTerminal", "newTerminal"].includes(action)) return;
+      event.preventDefault();
+      if (!event.repeat) commands[action]();
+      return;
+    }
     if (event.key === "Escape" && newProjectOpen()) { setNewProjectOpen(false); event.preventDefault(); }
     if (event.key === "Escape" && renaming()) { setRenaming(null); event.preventDefault(); }
     else if (event.key === "Escape" && panel()) { closePanel(); event.preventDefault(); }
     else if (event.key === "Escape" && settingsOpen()) { closeSettings(); event.preventDefault(); }
     if (event.key === "Tab") document.documentElement.classList.add("keyboard-focus");
   }
-  function finishThemeKey() {
-    const pending = themeKey;
-    themeKey = undefined;
-    if (!pending || pending.used || !pending.target || document.activeElement !== pending.target) return;
-    const input = pending.target;
-    if (!(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)) return void document.execCommand("insertText", false, pending.text);
-    input.setRangeText(pending.text, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, "end");
-    input.dispatchEvent(new InputEvent("input", { bubbles: true, data: pending.text, inputType: "insertText" }));
-  }
+  function finishThemeKey() { themeKey = false; }
   function keyUp(event: KeyboardEvent) {
     if (event.code === "KeyT") finishThemeKey();
   }
@@ -743,6 +861,10 @@ function App() {
 
   onMount(() => {
     applyTheme();
+    for (const icon of ["arrow-left", "arrow-right", "reload", "dots-vertical", "plus", "close", "globe"]) {
+      const image = new Image();
+      image.src = import.meta.env.BASE_URL + "icons/" + icon + ".svg";
+    }
     const updateSize = () => setWindowSize({ width: innerWidth, height: innerHeight });
     const updateTheme = () => applyTheme();
     const dropKeyboardFocus = () => document.documentElement.classList.remove("keyboard-focus");
@@ -753,7 +875,7 @@ function App() {
     window.addEventListener("pointerdown", dismissOutside);
     window.addEventListener("pointerdown", dropKeyboardFocus);
     colorScheme.addEventListener("change", updateTheme);
-    const stopDrops = watchFileDrops({ enabled: () => !agentChat(), onDragging: setDragging, onDrop: pending => void addAttachments(pending) });
+    const stopDrops = watchFileDrops({ enabled: composerVisible, onDragging: setDragging, onDrop: pending => void addAttachments(pending) });
     let projectReady: Promise<void> = Promise.resolve();
     const direct = directServer();
     if (direct) connectDirectly(direct);
@@ -791,7 +913,6 @@ function App() {
         watermark.onerror = () => resolve();
         watermark.src = `${import.meta.env.BASE_URL}watermark.png`;
       }), new Promise(resolve => setTimeout(resolve, 300))]);
-      setFontReady(true);
       requestAnimationFrame(() => requestAnimationFrame(() => {
         startup?.classList.add("leaving");
         setTimeout(() => startup?.remove(), 300);
@@ -845,19 +966,22 @@ function App() {
         <MenuItem icon="trash" label={tr().projectMenu.remove} onClick={() => forgetProject(target().path)} />
       </ContextMenu>}</Show>}</Show>
     <Show when={!panelMode} fallback={<PanelHeader intro={!session()} onNewChat={newSession} />}>
-    <div class="titlebar panel-frame" classList={{ "dialog-open": newProjectOpen() || !!renaming() }} style={titlebarStyle()} onPointerDown={titlePointerDown}>
+    <div class="titlebar panel-frame" classList={{ "dialog-open": newProjectOpen() || !!renaming() }} onPointerDown={titlePointerDown}>
       <div class="title-left">
-        <IconButton name="menu" label={tr().window.menu} size={16} />
         <IconButton name={sidebarOpen() ? "sidebar-open" : "sidebar"} label={tr().window.sidebar} size={16} selected={sidebarOpen()} onClick={() => setSidebarOpen(!sidebarOpen())} />
         <IconButton name="new-session" label={tr().window.newChat} class="title-new-chat" size={16} selected={!session()} onClick={newSession} />
       </div>
-      <Press label={tr().window.search} class="title-search" ><Glyph name="magnifying-glass" size={16} /><span>{tr().window.search}</span></Press>
-      <Show when={session()}><div class="title-session truncate">{viewTitle()}</div></Show>
-      <div class="title-explorer panel-frame">
-        <IconButton name="explorer" label={tr().window.openProjectFolder} size={15} width={28} onClick={openProject} />
-        <span class="explorer-divider" /><IconButton name="chevron-down" label={tr().window.fileManager} size={13} width={20} />
-      </div>
-      <div class="title-tools"><IconButton name="globe" label={tr().window.browser} selected={browserShown()} onClick={demoMode ? undefined : toggleBrowser} /><IconButton name="terminal" label={tr().window.terminal} selected={terminalShown()} onClick={demoMode ? undefined : toggleTerminal} /><IconButton name="file-tree" label={tr().window.fileTree} selected={filesShown() && filesTab() === "files"} onClick={demoMode ? undefined : () => toggleFiles("files")} /><IconButton name="review" label={tr().window.changes} selected={filesShown() && filesTab() === "changes"} onClick={demoMode ? undefined : () => toggleFiles("changes")} /></div>
+      <div class="title-session truncate" classList={{ active: !!session() }}>{viewTitle() || tr().window.newChat}</div>
+      <Show when={!settingsOpen()}>
+        <div class="title-tools">
+          <Show when={session()}>
+            <IconButton name="globe" label={tr().window.browser} selected={browserShown()} onClick={demoMode ? undefined : toggleBrowser} />
+          </Show>
+          <IconButton name="terminal" label={tr().window.terminal} selected={terminalShown()} onClick={demoMode ? undefined : toggleTerminal} />
+          <IconButton name="file-tree" label={tr().window.fileTree} selected={filesShown() && filesTab() === "files"} onClick={demoMode ? undefined : () => toggleFiles("files")} />
+          <IconButton name="review" label={tr().window.changes} selected={filesShown() && filesTab() === "changes"} onClick={demoMode ? undefined : () => toggleFiles("changes")} />
+        </div>
+      </Show>
       <div class="captions">
         <Press label={tr().window.minimize} class="caption" onClick={() => void appWindow?.minimize()}><Glyph name="window-minimize" size={12} /></Press>
         <Press label={maximized() ? tr().window.restore : tr().window.maximize} class="caption" onClick={() => void appWindow?.toggleMaximize()}><Glyph name={maximized() ? "window-restore" : "window-maximize"} size={12} /></Press>
@@ -869,10 +993,11 @@ function App() {
     <Show when={!panelMode}>
     <aside class="sidebar" classList={{ collapsed: !sidebarOpen() }}>
       <Show when={!settingsOpen()} fallback={<div class="sidebar-content"><SettingsNav tab={settingsTab()} onTab={setSettingsTab} onBack={closeSettings} /></div>}>
-      <div class="sidebar-content">
-        {row(tr().sidebar.newChat, newSession, { icon: "plus", large: true, selected: () => !session() })}
+      <div class="sidebar-content chat-sidebar">
+        <Show when={sidebarOpen()}><CoderMenu /></Show>
+        {row(tr().sidebar.newChat, newSession, { icon: "new-session", large: true, selected: () => !session() })}
         <div class="sidebar-primary-gap" />
-        {row(tr().sidebar.settings, openSettings, { icon: "settings-gear", large: true })}
+        <SidebarRow title={tr().sidebar.search} icon="magnifying-glass" large />
         <div class="sidebar-primary-gap" />
         <div class="sidebar-scroll">
           {section(tr().sidebar.projects, projectsVisible(), () => setProjectsVisible(!projectsVisible()), true)}
@@ -902,30 +1027,23 @@ function App() {
           {section(tr().sidebar.recent, recentVisible(), () => setRecentVisible(!recentVisible()))}
           <Show when={recentVisible()}><div class="sidebar-section-gap" /><div class="recent-sessions"><For each={recentSessions()}>{entry => sessionRow(entry, "recent")}</For></div></Show>
         </div>
+        <div class="sidebar-primary-gap" />
+        {row(tr().sidebar.settings, openSettings, { icon: "settings-gear", large: true })}
       </div>
       </Show>
     </aside>
     <Show when={sidebarOpen()}><div class="sidebar-resize" style={{ left: `${sidebarWidth() - 3}px` }} onPointerDown={startResize} /></Show>
     </Show>
 
-    <main ref={workspace} class="workspace panel-frame" classList={{ "sidebar-open": sidebarOpen(), "files-open": filesShown(), "terminal-open": terminalShown() }}
-      style={{ left: `${visibleSidebar()}px`, right: `${visibleFiles() + visibleBrowser()}px`, bottom: terminalShown() ? `${terminalHeight()}px` : undefined, "--composer-left": `${composerLeft()}px`, "--composer-right": `${composerRight()}px`, "--composer-width": `${composerWidth()}px`, "--field-height": `${fieldHeight() + queueHeight()}px`, "--queue-height": `${queueHeight()}px`, "--chip-width": `${chipWidth()}px`, "--dock-height": `${dockHeight()}px`, "--tray-height": attachments().length && !agentChat() ? "122px" : "0px" }}>
+    <main ref={workspace} class="workspace panel-frame" classList={{ home: !session(), "compact-footer": !agentChat() && !panelMode && workspaceWidth() <= 490, "sidebar-open": sidebarOpen(), "files-open": filesShown(), "terminal-open": terminalShown() }}
+      style={{ left: `${visibleSidebar()}px`, right: `${visibleFiles() + visibleBrowser()}px`, bottom: terminalShown() ? `${terminalHeight()}px` : undefined, "--room": roomHeight() + "px", "--composer-left": `${composerLeft()}px`, "--composer-right": `${composerRight()}px`, "--composer-width": `${composerWidth()}px`, "--field-height": `${Math.round(fieldHeight()) + queueHeight()}px`, "--queue-height": `${queueHeight()}px`, "--dock-height": `${dockHeight()}px`, "--tray-height": attachments().length && !agentChat() ? "122px" : "0px" }}>
       <Show when={!settingsOpen()} fallback={<SettingsPanel tab={settingsTab()} directory={activeProject().path} />}>
-      <Show when={!session()}><div class="watermark"><Show when={panelMode} fallback={<><img src={`${import.meta.env.BASE_URL}watermark.png`} width="325" height="77" alt="" /><span>Every End</span></>}>
+      <Show when={!session()}><div class="watermark"><Show when={panelMode} fallback={<img src={`${import.meta.env.BASE_URL}watermark.png`} width="312" height="74" alt="" draggable={false} />}>
         <img class="watermark-ring" src={`${import.meta.env.BASE_URL}logo.png`} width="77" height="77" alt="" /></Show></div></Show>
       <Show when={viewedChat()} keyed>{id => <Timeline chatId={id} onOpen={openAgentChat} onBack={() => setAgentChat(null)} />}</Show>
       <Show when={viewedChat()}><div class="chat-fade" /></Show>
-      <Show when={pendingAsk()}>{ask => <div class="question-anchor"><QuestionDock chatId={session()!.id} ask={ask()} onHeight={setDockHeight} /></div>}</Show>
-      <div class="composer-area" classList={{ hidden: !!pendingAsk(), agent: !!agentChat() }}>
-      <div class="footer-back panel-frame" />
-      <Show when={!agentChat() && !panelMode}>
-      <div class="project-chip panel-frame" data-panel-trigger="project">
-        <Press label={tr().composer.project(activeProject().name)} class="project-chip-name" selected={panel() === "project"} onClick={session() ? undefined : () => togglePanel("project")}>
-          <Glyph name="folder" /><span class="truncate">{activeProject().name}</span>
-        </Press>
-        <Show when={showBranch()}><Dot /><Press label={tr().composer.branch(activeProject().branch)} class="project-chip-branch" panelTrigger="branch" selected={panel() === "branch"} onClick={demoMode ? undefined : () => void openBranches()}><Glyph name="branch" size={17} /><span class="truncate">{activeProject().branch}</span></Press></Show>
-      </div>
-      </Show>
+      <Show when={pendingAsk()} keyed>{ask => <div class="question-anchor"><QuestionDock chatId={session()!.id} ask={ask} onHeight={setDockHeight} /></div>}</Show>
+      <div class="composer-area" inert={!!pendingAsk() || panelOffline()} classList={{ hidden: !!pendingAsk(), agent: !!agentChat() }}>
       <Show when={attachments().length && !agentChat()}><AttachmentTray files={attachments()} onRemove={removeAttachment}
         problem={attachmentProblem} /></Show>
       <div class="composer panel-frame">
@@ -933,12 +1051,12 @@ function App() {
           <div class="queue-row">
             <Glyph name="queued" size={14} />
             <span class="queue-text">{[plainText(piecesOf(prompt.parts)), ...prompt.parts.map(part => part.type === "file" ? part.filename ?? "" : "")].filter(Boolean).join(" · ")}</span>
-            <Press label={tr().chat.interruptQueued} class="queue-button" onClick={() => void interruptSession(prompt.sessionID, prompt.messageID)}><Glyph name="skip-forward" size={15} /></Press>
+            <Press label={tr().chat.interruptQueued} class="queue-button" onClick={() => void interruptSession(prompt.sessionID, prompt.messageID).catch(showFailure)}><Glyph name="skip-forward" size={15} /></Press>
             <Press label={tr().chat.editQueued} class="queue-button" onClick={() => void editQueued(prompt)}><Glyph name="pencil-line" size={15} /></Press>
             <Press label={tr().chat.removeQueued} class="queue-button" onClick={() => void unqueue(prompt.sessionID, prompt.messageID)}><Glyph name="close" size={15} /></Press>
           </div>}</For></div></Show>
-        <Show when={!agentChat()}><IconButton name="plus" label={tr().composer.attach} width={20} onClick={attachFiles} /></Show>
-        <input ref={filePicker} type="file" multiple hidden onChange={event => { void addAttachments(Promise.all([...event.currentTarget.files ?? []].map(readAttachment))); event.currentTarget.value = ""; }} />
+        <Show when={!agentChat()}><Press class="icon-button" label={tr().composer.attach} onClick={attachFiles}><span innerHTML={composerIcons.plus} /></Press></Show>
+        <input ref={filePicker} type="file" multiple hidden onChange={event => { void addAttachments(Promise.all([...event.currentTarget.files ?? []].map(readAttachment)), pickerKey || draftKey()); pickerKey = ""; event.currentTarget.value = ""; }} />
         <div class="composer-editor">
           <ComposerField value={agentChat() ? [] : draft()} disabled={!!agentChat()} label={tr().composer.message}
             placeholder={agentChat() ? tr().chat.agentLocked : tr().composer.placeholder} directory={activeProject().path}
@@ -946,44 +1064,49 @@ function App() {
             onChange={pieces => { setDraft(pieces); setCommandRefused(false); requestAnimationFrame(() => composerScroll?.show()); }}
             onEnter={send} onPasteFiles={data => void addAttachments(readPasted(data))} />
         </div>
-        <Show when={viewedBusy() && (demoMode || !canSend())} fallback={<Press label={viewedBusy() ? tr().chat.enqueue : session() ? tr().chat.send : tr().composer.send} class="send-button" onClick={canSend() ? send : undefined}
-          style={{ background: canSend() ? "var(--primary)" : "var(--outline)" }}>
-          <Glyph name="arrow-up" size={16} color={canSend() ? "var(--on-primary)" : "var(--muted)"} />
-        </Press>}>
-          <Press label={tr().chat.stop} class="send-button" onClick={() => stopChat(viewedChat()!)} style={{ background: "var(--primary)" }}>
-            <Glyph name="stop" size={16} color="var(--on-primary)" />
-          </Press>
-        </Show>
+        <Press label={stopping() ? tr().chat.stop : viewedBusy() ? tr().chat.enqueue : session() ? tr().chat.send : tr().composer.send}
+          class={stopping() ? "send-button stopping" : "send-button"}
+          onClick={stopping() ? () => stopChat(viewedChat()!) : canSend() ? send : undefined}>
+          <span innerHTML={composerIcons.send} /><span innerHTML={composerIcons.stop} />
+        </Press>
       </div>
       <div ref={mirror} class="composer-mirror" aria-hidden="true">{plainText(draft())}{"\u200b"}</div>
-      <Show when={panel() === "model"}><div class="popup-anchor model-anchor"><Selector items={availableModels().filter(item => !isHidden(item))} selected={model()} name={item => item.name} details={item => item.provider.name}
-        group={item => item.provider} kind="model" onSelect={item => { pickModel(chatId(), item); closePanel(); }}
+      <Show when={modelOpen()}><div inert={panel() !== "model"} class="popup-anchor model-anchor"><ModelPicker items={availableModels().filter(item => !isHidden(item))} selected={model()} onSelect={item => { pickModel(chatId(), item); closePanel(); }}
         onAction={panelMode ? undefined : () => { openSettings(); setSettingsTab("models"); }} /></div></Show>
-      <Show when={panel() === "project"}><div class="popup-anchor project-anchor"><Selector items={projectChoices()} selected={activeProject()}
+      <Show when={projectOpen()}><div inert={panel() !== "project"} class="popup-anchor project-anchor"><Selector items={projectChoices()} selected={activeProject()}
         name={item => item.name} details={item => item.path} icon="folder" kind="project"
         onAction={openNewProject} onSelect={item => { if (!session()) setProject(item); closePanel(); }} /></div></Show>
-      <Show when={panel() === "branch"}><div class="popup-anchor project-anchor"><Selector items={branches()} selected={activeProject().branch}
+      <Show when={branchOpen()}><div inert={panel() !== "branch"} class="popup-anchor project-anchor"><Selector items={branches()} selected={activeProject().branch}
         name={item => item} details={() => ""} icon="branch" kind="branch" error={branchError()} onSelect={item => void chooseBranch(item)} /></div></Show>
-      <Show when={panel() === "effort" && effort()}>{level =>
-        <div class="popup-anchor effort-anchor" style={{ left: `${effortCenter()}px` }}>
-          <EffortPicker levels={model().efforts} value={level()} onPick={next => pickEffort(chatId(), model(), next)} onClose={closePanel} /></div>}</Show>
-      <Show when={panel() === "usage" && hasUsage()}><div class="popup-anchor usage-anchor"><Usage bars={usageBars()} context={context()} onOpen={providerPage()} loadParts={contextParts()} /></div></Show>
+      <Show when={effortOpen() && effort()}>{level =>
+        <div inert={panel() !== "effort"} class="popup-anchor effort-anchor">
+          <EffortPicker levels={model().efforts} value={level()} fast={fast()} onFast={model().fast ? () => pickFast(chatId(), model(), !fast()) : undefined}
+            onPick={next => pickEffort(chatId(), model(), next)} onClose={closePanel} /></div>}</Show>
+      <Show when={usageOpen() && hasUsage()}><div inert={panel() !== "usage"} class="popup-anchor usage-anchor"><Usage bars={usageBars()} context={context()} onOpen={providerPage()} loadParts={contextParts()} /></div></Show>
       <div class="composer-controls">
-        <div class="controls-left">
+        <Show when={!agentChat() && !panelMode}>
+        <div class="project-chip" data-panel-trigger="project">
+          <Press label={tr().composer.project(activeProject().name)} class="project-chip-name" panelTrigger="project" selected={panel() === "project"} onClick={session() ? undefined : () => togglePanel("project")}>
+            <span class="project-icon" innerHTML={composerIcons.folder} /><span class="truncate">{activeProject().name}</span>
+          </Press>
+          <Show when={showBranch()}><Dot /><Press label={tr().composer.branch(activeProject().branch)} class="project-chip-branch" panelTrigger="branch" selected={panel() === "branch"} onClick={demoMode ? undefined : () => void openBranches()}><Glyph name="branch" size={17} /><span class="truncate">{activeProject().branch}</span></Press></Show>
+        </div>
+        </Show>
+        <div class="controls-right">
           <Press label={tr().composer.model(shownModel().name)} class={`model-trigger ${modelLoading() ? "loading" : ""}`} panelTrigger="model" selected={panel() === "model"} onClick={agentChat() || modelLoading() ? undefined : () => togglePanel("model")}><Glyph name={shownModel().provider.icon} size={17} /><span class="truncate">{shownModel().name}</span></Press>
           <Show when={effort()}>{level => <>
             <Dot />
             <Press label={tr().composer.effort(effortName(level()))} class="effort-trigger" panelTrigger="effort" selected={panel() === "effort"}
               onClick={agentChat() ? undefined : openEffort}><span>{effortName(level())}</span></Press>
           </>}</Show>
-          <Show when={model().fast}>
+          <Show when={model().fast && !effort()}>
             <Dot />
             <Press label="Fast" class="fast-trigger" selected={fast()} onClick={agentChat() ? undefined : () => pickFast(chatId(), model(), !fast())}>
               <Glyph name={fast() ? "bolt-filled" : "bolt"} size={16} /></Press>
           </Show>
+          <Show when={hasUsage()}><Dot /><Press label={tr().composer.usage} class="usage-trigger" panelTrigger="usage" selected={panel() === "usage"} onClick={() => togglePanel("usage")}>
+            <Ring fraction={usageRing()} /></Press></Show>
         </div>
-        <Show when={hasUsage()}><Press label={tr().composer.usage} class="usage-trigger" panelTrigger="usage" selected={panel() === "usage"} onClick={() => togglePanel("usage")}>
-          <Ring fraction={usageRing()} /></Press></Show>
       </div>
       </div>
       </Show>
@@ -991,9 +1114,9 @@ function App() {
       <Show when={panelMode && panelOffline()}><PanelOffline /></Show>
       <Show when={openedDiff()}>{diff => <DiffView diff={diff()} directory={activeProject().path} onClose={() => setOpenedDiff(null)} />}</Show>
     </main>
-    <Show when={filesShown()}><FilePanel directory={activeProject().path} tab={filesTab()!} onTab={setFilesTab} width={visibleFiles()} right={visibleBrowser()}
+    <Show when={filesShown()}><FilePanel directory={activeProject().path} onOpenFolder={openProject} tab={filesTab()!} onTab={setFilesTab} width={visibleFiles()} right={visibleBrowser()}
       bottom={terminalShown() ? terminalHeight() : 0} onWidth={width => setPreference("filesWidth", fitFiles(width))}
-      messages={session() ? chats[session()!.id]?.messages : undefined} onExpand={setOpenedDiff} /></Show>
+      sessionId={session()?.id} messages={session() ? chats[session()!.id]?.messages : undefined} onExpand={setOpenedDiff} /></Show>
     <Show when={browserShown()}><BrowserPanel session={chatId()} width={visibleBrowser()} bottom={terminalShown() ? terminalHeight() : 0}
       onWidth={width => setPreference("browserWidth", fitBrowser(width))} onHide={() => setBrowserOpen(false)} /></Show>
     <Show when={terminalShown()}><TerminalPanel directory={activeProject().path} left={visibleSidebar()} height={terminalHeight()}

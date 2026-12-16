@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import { Press } from "./controls";
+import { Glyph, Press } from "./controls";
 import { tr } from "./i18n";
 import { preferences } from "./preferences";
 
@@ -9,8 +9,25 @@ export const effortName = (level: string): string =>
 
 type Props = { levels: string[]; value: string; onPick: (level: string) => void };
 
-/** The model's effort levels as a slider or a row of buttons, whichever personalization chose. */
-export function EffortPicker(props: Props & { onClose: () => void }) {
+export function EffortPicker(props: Props & { onClose: () => void; fast?: boolean; onFast?: () => void }) {
+  return <div class="popup picker panel-frame effort-list">
+    <For each={props.levels}>{level =>
+      <Press class="selector-row" label={effortName(level)} onClick={() => { props.onPick(level); props.onClose(); }}>
+        <span>{effortName(level)}</span>
+        <Show when={props.value === level}><Glyph name="check-small" size={16} /></Show>
+      </Press>}
+    </For>
+    <Show when={props.onFast}>
+      <div class="picker-separator" />
+      <Press class="selector-row" label="Fast" onClick={props.onFast}>
+        <span>Fast</span><span class="fast-switch" classList={{ on: props.fast }} />
+      </Press>
+    </Show>
+  </div>;
+}
+
+// Старые варианты сохранены до переработки выбора усилия.
+export function LegacyEffortPicker(props: Props & { onClose: () => void }) {
   return <Show when={preferences.effortPicker === "buttons"} fallback={<EffortSlider {...props} />}>
     <EffortButtons {...props} onPick={level => { props.onPick(level); props.onClose(); }} />
   </Show>;

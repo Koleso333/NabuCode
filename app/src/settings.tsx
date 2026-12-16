@@ -4,15 +4,16 @@ import { cancelPreview, previewTheme, saveTheme, themeChoice, themeIds, themeNam
 import { language, languageNames, setLanguage, tr, type Dictionary, type Language } from "./i18n";
 import { models, type Model } from "./data";
 import { EffortPicker, effortName } from "./effort-picker";
-import { Selector } from "./selector";
+import { ModelPicker } from "./model-picker";
 import { isHidden, serverModels } from "./catalog";
 import { effortFor, keyOf } from "./composer-model";
 import { demoMode } from "./chat/actions";
-import { preferences, setPreference, type EffortPickerKind, type MarkStyle, type Preferences, type SearchEngine } from "./preferences";
+import { preferences, setPreference, type MarkStyle, type Preferences, type SearchEngine } from "./preferences";
 import { catalog, catalogFailed, fontChoices, isDownloading, loadCatalog, previewFont, previewStack, type FontKind } from "./fonts";
-import { closeOnOutside, ConfirmDialog, fitScroll, Glyph, Press, Ring, SearchField, SidebarRow } from "./controls";
+import { createPicker, closeOnOutside, ConfirmDialog, fitScroll, Glyph, Press, Ring, SearchField, SidebarRow } from "./controls";
 import { searchEngines } from "./browsers";
-import { request } from "./server";
+import { onConnected, request } from "./server";
+import type { ChromeExtension } from "@nabu/protocol";
 import { showFailure } from "./errors";
 import { Button, Empty, FilterField, Page, Row, Section, TextBox, TextRow, ToggleRow } from "./settings-parts";
 import { ModelsPage, ProvidersPage } from "./settings-providers";
@@ -331,10 +332,6 @@ function PersonalizationPage() {
       {chatRow("diffSummary")}
       {chatRow("expandEdits")}
       {chatRow("progressBar")}
-      <TextRow text={text().effortPicker}>
-        <Choice<EffortPickerKind> label={text().effortPicker.title} options={["slider", "buttons"]} value={preferences.effortPicker}
-          name={kind => text().effortPickers[kind]} onChange={kind => setPreference("effortPicker", kind)} />
-      </TextRow>
       <TextRow text={text().markStyle}>
         <Choice<MarkStyle> label={text().markStyle.title} options={["classic", "difference"]} value={preferences.markStyle}
           name={style => text().markStyles[style]} onChange={style => setPreference("markStyle", style)} />
@@ -355,17 +352,57 @@ function PersonalizationPage() {
 
 type ShortcutText = Dictionary["settings"]["shortcuts"];
 
-const shortcuts: { group: keyof ShortcutText["groups"]; items: [keyof ShortcutText["actions"], string?][] }[] = [
-  { group: "general", items: [["palette", "Ctrl+Shift+P"], ["openSettings", "Ctrl+,"], ["toggleSidebar", "Ctrl+B"],
-    ["openProject", "Ctrl+O"], ["previousProject", "Ctrl+Alt+↑"], ["nextProject", "Ctrl+Alt+↓"], ["nextTheme"]] },
-  { group: "session", items: [["newSession", "Ctrl+Shift+S"], ["previousSession", "Alt+↑"], ["nextSession", "Alt+↓"],
-    ["previousUnread", "Shift+Alt+↑"], ["nextUnread", "Shift+Alt+↓"], ["archiveSession", "Ctrl+Shift+Backspace"],
-    ["previousMessage", "Ctrl+Alt+["], ["nextMessage", "Ctrl+Alt+]"], ["toggleChanges", "Ctrl+Shift+R"], ["compactSession"]] },
-  { group: "navigation", items: [["openFile", "Ctrl+K, Ctrl+P"], ["closeTab", "Ctrl+W"], ["toggleFileTree", "Ctrl+\\"]] },
-  { group: "modelAndAgent", items: [["chooseModel", "Ctrl+'"], ["nextEffort", "Ctrl+Shift+D"], ["toggleMcp", "Ctrl+;"]] },
+const shortcuts = [
+  { group: "general", items: [["openSettings", "Ctrl+,"], ["toggleSidebar", "Ctrl+B"], ["openProject", "Ctrl+O"]] },
+  { group: "session", items: [["newSession", "Ctrl+Shift+S"], ["toggleChanges", "Ctrl+Shift+R"]] },
+  { group: "navigation", items: [["toggleFileTree", "Ctrl+\\"]] },
+  { group: "modelAndAgent", items: [["chooseModel", "Ctrl+'"], ["nextEffort", "Ctrl+Shift+D"]] },
   { group: "terminal", items: [["toggleTerminal", "Ctrl+`"], ["newTerminal", "Ctrl+Alt+T"]] },
   { group: "prompt", items: [["focusInput", "Ctrl+L"], ["attachFile", "Ctrl+U"]] },
-];
+] as const satisfies readonly { group: keyof ShortcutText["groups"]; items: readonly (readonly [keyof ShortcutText["actions"], string])[] }[];
+
+type Shortcut = typeof shortcuts[number]["items"][number];
+const bindings: Shortcut[] = shortcuts.flatMap(group => [...group.items] as Shortcut[]);
+export type ShortcutAction = Shortcut[0];
+
+function savedKeys(): Record<string, string> {
+  try { return JSON.parse(localStorage.getItem("alwaysend-shortcuts") || "{}") ?? {}; } catch { return {}; }
+}
+const [overrides, setOverrides] = createSignal(savedKeys());
+const keysOf = ([action, keys]: readonly [ShortcutAction, string]) => overrides()[action] ?? keys;
+function bind(action?: ShortcutAction, keys = "") {
+  const next = action ? { ...overrides() } : {};
+  if (action) {
+    for (const binding of bindings) if (keys && keysOf(binding) === keys) next[binding[0]] = "";
+    next[action] = keys;
+  }
+  localStorage.setItem("alwaysend-shortcuts", JSON.stringify(next));
+  setOverrides(next);
+}
+
+function chord(event: KeyboardEvent) {
+  if (event.isComposing || event.metaKey || !(event.altKey || event.ctrlKey)) return;
+  const symbols: Record<string, string> = { Comma: ",", Backslash: "\\", Quote: "'", Backquote: "`" };
+  const key = symbols[event.code] ?? (/^(Key[A-Z]|Digit[0-9])$/.test(event.code) ? event.code.slice(-1) : "");
+  if (!key) return;
+  return [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", key].filter(Boolean).join("+");
+}
+
+export function shortcutAction(event: KeyboardEvent) {
+  const keys = chord(event);
+  return bindings.find(binding => keysOf(binding) === keys)?.[0];
+}
+
+function record(event: KeyboardEvent, action: ShortcutAction) {
+  if (event.key === "Tab") return;
+  event.preventDefault();
+  event.stopPropagation();
+  const keys = chord(event);
+  if (keys) bind(action, keys);
+  else if (event.key === "Delete" || event.key === "Backspace") bind(action);
+  else if (event.key !== "Escape") return;
+  (event.currentTarget as HTMLElement).blur();
+}
 
 function ShortcutsPage() {
   const text = () => tr().settings.shortcuts;
@@ -374,12 +411,12 @@ function ShortcutsPage() {
   const groups = createMemo(() => shortcuts
     .map(group => ({ ...group, items: group.items.filter(([action]) => text().actions[action].toLowerCase().includes(filter().trim().toLowerCase())) }))
     .filter(group => group.items.length));
-  return <Page title={tr().settings.tabs.shortcuts} action={<Button label={text().reset} disabled />}
+  return <Page title={tr().settings.tabs.shortcuts} action={<Button label={text().reset} disabled={!Object.keys(overrides()).length} onClick={() => bind()} />}
     search={<FilterField value={filter()} placeholder={text().search} onInput={setFilter} />}>
     <For each={groups()}>{group => <Section title={text().groups[group.group]}>
       <For each={group.items}>{([action, keys]) => <Row title={text().actions[action]} class="regular">
-        <button type="button" class="keybind" classList={{ active: active() === action }} onClick={() => setActive(action)} onBlur={() => setActive(null)}>
-          {active() === action ? text().pressKeys : keys ?? text().unassigned}
+        <button type="button" class="keybind" classList={{ active: active() === action }} onClick={() => setActive(action)} onKeyDown={event => { if (active() === action) record(event, action); }} onBlur={() => setActive(null)}>
+          {active() === action ? text().pressKeys : keysOf([action, keys]) || text().unassigned}
         </button>
       </Row>}</For>
     </Section>}</For>
@@ -391,20 +428,20 @@ function ShortcutsPage() {
 function CompactionModel() {
   const text = () => tr().settings.compaction;
   const [menu, setMenu] = createSignal<MenuPosition | null>(null);
+  const shownMenu = createPicker(menu);
   const list = () => (demoMode ? models : serverModels()).filter(model => !isHidden(model));
   const chosen = () => list().find(model => keyOf(model) === preferences.compaction.model);
   const label = () => chosen()?.name ?? (preferences.compaction.model.split("/").slice(1).join("/") || text().choose);
   let trigger!: HTMLButtonElement;
   return <>
     <button ref={trigger} type="button" class="choice" classList={{ open: !!menu() }} aria-label={text().selected}
-      onClick={() => setMenu(menu() ? null : placeMenu(trigger, 291, 360))}>
+      onClick={() => setMenu(menu() ? null : placeMenu(trigger, 300, 452))}>
       <Show when={chosen()}>{model => <Glyph name={model().provider.icon} size={15} />}</Show>
       <span class="truncate">{label()}</span><Glyph name="chevron-down" size={13} />
     </button>
-    <Show when={menu()}>{position => <Portal><div ref={element => closeOnOutside(element, trigger, () => setMenu(null))}
+    <Show when={shownMenu()}>{position => <Portal><div inert={!menu()} ref={element => closeOnOutside(element, trigger, () => setMenu(null))}
       class="settings-model-menu" style={{ ...menuStyle(position()), height: undefined, "max-height": `${position().height}px` }}>
-      <Selector items={list()} selected={chosen()} name={model => model.name} details={model => model.provider.name}
-        group={model => model.provider} kind="model" onSelect={model => { setPreference("compaction", "model", keyOf(model)); setMenu(null); }} />
+      <ModelPicker items={list()} selected={chosen()} onSelect={model => { setPreference("compaction", "model", keyOf(model)); setMenu(null); }} />
     </div></Portal>}</Show>
     <Show when={chosen()?.efforts.length ? chosen() : undefined}>{model => <CompactionEffort model={model()} />}</Show>
   </>;
@@ -412,16 +449,17 @@ function CompactionModel() {
 
 // The same picker as the composer's, under its button
 function CompactionEffort(props: { model: Model }) {
-  const [box, setBox] = createSignal<DOMRect | null>(null);
+  const [box, setBox] = createSignal<MenuPosition | null>(null);
+  const shownBox = createPicker(box);
   const level = () => effortFor(props.model, preferences.compaction.effort)!;
   let trigger!: HTMLButtonElement;
   return <>
     <button ref={trigger} type="button" class="choice" classList={{ open: !!box() }} aria-label={tr().composer.effortTitle}
-      onClick={() => setBox(box() ? null : trigger.getBoundingClientRect())}>
+      onClick={() => setBox(box() ? null : placeMenu(trigger, 170, props.model.efforts.length * 30 + 12))}>
       <span>{effortName(level())}</span><Glyph name="chevron-down" size={13} />
     </button>
-    <Show when={box()}>{rect => <Portal><div ref={element => closeOnOutside(element, trigger, () => setBox(null))}
-      class="settings-effort-menu" style={{ top: `${rect().bottom + 4}px`, right: `${innerWidth - rect().right}px` }}>
+    <Show when={shownBox()}>{position => <Portal><div inert={!box()} ref={element => closeOnOutside(element, trigger, () => setBox(null))}
+      class="settings-effort-menu" style={{ ...menuStyle(position()), height: undefined, "max-height": position().height + "px" }}>
       <EffortPicker levels={props.model.efforts} value={level()} onPick={next => setPreference("compaction", "effort", next)} onClose={() => setBox(null)} />
     </div></Portal>}</Show>
   </>;
@@ -453,22 +491,35 @@ function BrowserPage() {
 const extensionsPage = "chrome://extensions";
 const demoExtension = { connected: false, version: null, folder: "C:\\Users\\user\\AppData\\Local\\NabuCode\\chrome\\extension" };
 
+const [extension, setExtension] = createSignal<ChromeExtension>();
+let extensionRequest: Promise<void> | undefined;
+function loadExtension() {
+  if (!extensionRequest) extensionRequest = request("chromeExtension").then(value => {
+    setExtension(value);
+  }, () => {}).finally(() => { extensionRequest = undefined; });
+  return extensionRequest;
+}
+onConnected(loadExtension);
+
 // Chrome opens no chrome:// address given from outside, so the user pastes it
 function ChromeExtensionSection() {
   const text = () => tr().settings.browser.extension;
-  const [state, { refetch }] = createResource(() => demoMode ? demoExtension : request("chromeExtension").catch(() => undefined));
-  const timer = setInterval(() => void refetch(), 3000);
-  onCleanup(() => clearInterval(timer));
+  const state = () => demoMode ? demoExtension : extension();
+  if (!demoMode) {
+    void loadExtension();
+    const timer = setInterval(loadExtension, 3000);
+    onCleanup(() => clearInterval(timer));
+  }
   const [copied, setCopied] = createSignal(false);
   const copy = () => void copyText(extensionsPage).then(done => { setCopied(done); setTimeout(() => setCopied(false), 1500); });
-  const folder = () => state.latest?.folder ?? "";
+  const folder = () => state()?.folder ?? "";
   const openFolder = () => void revealInExplorer(folder()).catch(showFailure);
   const step = (number: number, title: string) => <><span class="chrome-step-number">{number}</span>{title}</>;
-  const name = () => <>{text().name}<span class="chrome-status"><span class={`chrome-dot ${state.latest?.connected ? "on" : ""}`} />
-    {state.latest?.connected ? text().connected : text().disconnected}</span></>;
-  return <Show when={state.latest}>
+  const name = () => <>{text().name}<span class="chrome-status"><span class={`chrome-dot ${state()?.connected ? "on" : ""}`} />
+    {state()?.connected ? text().connected : text().disconnected}</span></>;
+  return <Show when={state()} fallback={<Section title={text().title}><Row title={text().name}>{tr().common.loading}</Row></Section>}>
     <Section title={text().title}>
-      <Show when={state.latest?.connected} fallback={<>
+      <Show when={state()?.connected} fallback={<>
         <Row title={name()} description={text().about} />
         <Row class="chrome-step" title={step(1, text().open)} description={extensionsPage}>
           <Button label={copied() ? text().copied : text().copy} onClick={copy} />
@@ -476,7 +527,7 @@ function ChromeExtensionSection() {
         <Row class="chrome-step" title={step(2, text().developer.title)} description={text().developer.description} />
         <Row class="chrome-step" title={step(3, text().load)} description={folder()}><Button label={text().folder} onClick={openFolder} /></Row>
       </>}>
-        <Row title={name()} description={state.latest?.version ? text().version(state.latest.version) : undefined}>
+        <Row title={name()} description={state()?.version ? text().version(state()!.version!) : undefined}>
           <Button label={text().folder} onClick={openFolder} />
         </Row>
       </Show>
@@ -490,12 +541,25 @@ type ProxyMode = "auto" | "manual";
 function ProxyPage() {
   const text = () => tr().settings.proxy;
   const [config, setConfig] = createSignal<ProxyConfig>({ manual: false, host: "", port: 0 });
-  onMount(() => void invoke<ProxyConfig>("proxy_config").then(setConfig, showFailure));
+  const [loaded, setLoaded] = createSignal(demoMode);
+  const [failed, setFailed] = createSignal(false);
+  async function loadProxy() {
+    setFailed(false);
+    try {
+      setConfig(await invoke<ProxyConfig>("proxy_config"));
+      setLoaded(true);
+    } catch (error) {
+      setFailed(true);
+      showFailure(error);
+    }
+  }
+  if (!demoMode) onMount(loadProxy);
   const save = (next: ProxyConfig) => {
     setConfig(next);
     void invoke("proxy_save", { config: next }).catch(showFailure);
   };
   return <Page title={tr().settings.tabs.proxy}>
+    <Show when={loaded()} fallback={<div role="status">{failed() ? <Button label={tr().server.retry} onClick={loadProxy} /> : tr().common.loading}</div>}>
     <Section note={text().note}>
       <TextRow text={text().mode}>
         <Choice<ProxyMode> label={text().mode.title} options={["auto", "manual"]} value={config().manual ? "manual" : "auto"}
@@ -508,6 +572,7 @@ function ProxyPage() {
           onChange={value => save({ ...config(), port: Math.min(65535, Math.max(0, Math.round(Number(value) || 0))) })} /></Row>
       </Show>
     </Section>
+    </Show>
   </Page>;
 }
 

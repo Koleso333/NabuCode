@@ -1,198 +1,72 @@
-mod accounts_file;
-mod aistudio;
-mod antigravity;
-mod api_keys;
-mod callback;
+mod route;
+#[cfg(test)]
+mod claude_chat_tests;
 pub mod chrome_extension;
 pub mod chrome_host;
-mod chatgpt;
-mod claude;
-mod claudeaccchat;
-mod custom_providers;
-mod deepai;
 mod files;
 #[cfg(test)]
 mod gemini_tests;
-mod grok;
-mod models;
 mod projects;
 mod prompt;
-mod providers;
-mod quota;
 mod sessions;
 mod skills;
 pub mod terminal;
 mod tools;
 pub use tools::browser_panel;
-mod workbuddy;
-mod zcode;
 
 use std::path::Path;
 use std::sync::Arc;
 
 use nabu_protocol::{Done, Event, ProtocolError, Reply, Request, ServerInfo};
-use ncore::Core;
-use ncore_tokio::{HyperTransport, Proxy};
-use tokio::sync::{broadcast, watch};
+use nabu_route::Router;
+use route::Convert;
+use tokio::sync::broadcast;
 
 pub struct Server {
     events: broadcast::Sender<Event>,
-    providers_ready: watch::Sender<bool>,
-    antigravity: Arc<antigravity::Accounts>,
-    claude: Arc<claude::ClaudeAccounts>,
-    claudeaccchat: Arc<claudeaccchat::Accounts>,
-    chatgpt: Arc<chatgpt::ChatGptAccounts>,
-    zcode: Arc<zcode::ZCodeAccounts>,
-    grok: Arc<grok::GrokAccounts>,
-    aistudio: Arc<aistudio::Accounts>,
-    workbuddy: Arc<workbuddy::WorkBuddyAccounts>,
-    deepai: Arc<deepai::DeepAIAccounts>,
+    router: Router,
     sessions: Arc<sessions::Sessions>,
     projects: Arc<projects::Projects>,
     file_watchers: files::FileWatchers,
-    models: Arc<models::Models>,
-    switches: Arc<providers::Switches>,
-    agentrouter: Arc<api_keys::ApiKeyAccounts>,
-    coarena: Arc<api_keys::ApiKeyAccounts>,
-    clauden: Arc<api_keys::ApiKeyAccounts>,
-    gemini: Arc<api_keys::ApiKeyAccounts>,
-    nvidia_build: Arc<api_keys::ApiKeyAccounts>,
     pub terminals: Arc<terminal::Terminals>,
 }
 
 impl Server {
     pub fn new(data_dir: &Path) -> Self {
-        let net = Arc::new(HyperTransport::with_proxy(proxy_from_env()));
-        Self::with_transport(data_dir, net.clone(), net)
+        Self::init(data_dir, |events| {
+            Router::with_events(data_dir, Some(sessions::test_model::provider().convert()), move |event| {
+                let _ = events.send(event.convert());
+            })
+        })
     }
 
+    #[cfg(test)]
     fn with_transport(
         data_dir: &Path,
-        net: Arc<HyperTransport>,
-        model_transport: Arc<dyn ncore::Transport>,
+        net: Arc<nabu_route::testing::HyperTransport>,
+        transport: Arc<dyn nabu_route::testing::Transport>,
     ) -> Self {
+        Self::init(data_dir, |events| {
+            Router::with_transport(data_dir, net, transport, Some(sessions::test_model::provider().convert()), move |event| {
+                let _ = events.send(event.convert());
+            })
+        })
+    }
+
+    fn init(data_dir: &Path, build: impl FnOnce(broadcast::Sender<Event>) -> Router) -> Self {
         let (events, _) = broadcast::channel(256);
         tools::browser_panel::send_events_to(events.clone());
-        let antigravity = antigravity::Accounts::load(
-            data_dir.join("antigravity-accounts.json"),
-            net.clone(),
-            events.clone(),
-        );
-        let claude = claude::ClaudeAccounts::load(data_dir, net.clone(), events.clone());
-        let claudeaccchat = claudeaccchat::Accounts::load(data_dir, model_transport.clone(), events.clone());
-        let chatgpt = chatgpt::ChatGptAccounts::load(data_dir, net.clone(), events.clone());
-        let zcode = zcode::ZCodeAccounts::load(data_dir, net.clone(), events.clone());
-        let grok = grok::GrokAccounts::load(data_dir, net.clone(), events.clone());
-        let aistudio = aistudio::Accounts::load(data_dir, net.clone(), events.clone());
-        let workbuddy = workbuddy::WorkBuddyAccounts::load(data_dir, net.clone(), events.clone());
-        let deepai = deepai::DeepAIAccounts::load(data_dir, net.clone(), events.clone());
-        let agentrouter = api_keys::ApiKeyAccounts::load(
-            api_keys::KeyProvider::AgentRouter,
-            data_dir,
-            model_transport.clone(),
-            events.clone(),
-        );
-        let coarena = api_keys::ApiKeyAccounts::load(
-            api_keys::KeyProvider::CoArena,
-            data_dir,
-            model_transport.clone(),
-            events.clone(),
-        );
-        let clauden = api_keys::ApiKeyAccounts::load(
-            api_keys::KeyProvider::Clauden,
-            data_dir,
-            model_transport.clone(),
-            events.clone(),
-        );
-        let gemini = api_keys::ApiKeyAccounts::load(
-            api_keys::KeyProvider::Gemini,
-            data_dir,
-            model_transport.clone(),
-            events.clone(),
-        );
-        let nvidia_build = api_keys::ApiKeyAccounts::load(
-            api_keys::KeyProvider::NvidiaBuild,
-            data_dir,
-            model_transport.clone(),
-            events.clone(),
-        );
-        let custom = custom_providers::CustomProviders::load(data_dir);
-        let switches = providers::Switches::load(data_dir);
-        let models = Arc::new(models::Models::new(
-            Core::builder(model_transport).build(),
-            antigravity.clone(),
-            claude.clone(),
-            claudeaccchat.clone(),
-            chatgpt.clone(),
-            zcode.clone(),
-            workbuddy.clone(),
-            deepai.clone(),
-            grok.clone(),
-            aistudio.clone(),
-            agentrouter.clone(),
-            coarena.clone(),
-            clauden.clone(),
-            gemini.clone(),
-            nvidia_build.clone(),
-            custom,
-            switches.clone(),
-        ));
-        let sessions =
-            sessions::Sessions::load(data_dir, models.clone(), events.clone());
+        let router = build(events.clone());
+        let sessions = sessions::Sessions::load(data_dir, router.models.clone(), events.clone());
         let projects = projects::Projects::load(data_dir, events.clone());
         tools::browser::set_home(data_dir);
         let terminals = terminal::Terminals::new(events.clone());
         let file_watchers = files::FileWatchers::new(events.clone());
-        Self {
-            events,
-            providers_ready: watch::channel(false).0,
-            antigravity,
-            claude,
-            claudeaccchat,
-            chatgpt,
-            zcode,
-            workbuddy,
-            deepai,
-            grok,
-            aistudio,
-            sessions,
-            projects,
-            file_watchers,
-            models,
-            switches,
-            agentrouter,
-            coarena,
-            clauden,
-            gemini,
-            nvidia_build,
-            terminals,
-        }
+        Self { events, router, sessions, projects, file_watchers, terminals }
     }
 
-    /// Background work after startup: checks the stored accounts of the providers that are on.
     pub async fn start(&self) {
-        use nabu_protocol::ProviderAuth;
-        use futures_util::future::join_all;
-        self.forward_provider_events();
-        tokio::spawn(self.aistudio.clone().unload_idle());
-        // Key providers can hold dozens of slow keys, so their models arrive later through events.
-        let registry = self.registry();
-        let accounts = async {
-            join_all(registry.enabled(ProviderAuth::Account).iter().map(|handle| handle.check_all())).await;
-            self.providers_ready.send_replace(true);
-        };
-        let keys = registry.enabled(ProviderAuth::Key);
-        tokio::join!(accounts, join_all(keys.iter().map(|handle| handle.check_all())));
-        if self.models.custom.refresh_auto(&self.models.core, &self.models.known()).await {
-            let _ = self.events.send(Event::ProvidersChanged);
-        }
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
-                let handles = [ProviderAuth::Account, ProviderAuth::Key].into_iter().flat_map(|auth| registry.enabled(auth));
-                join_all(handles.map(|handle| async move { handle.check_periodic().await })).await;
-            }
-        });
+        self.router.start().await;
     }
 
     /// The kept attachment a `/file` link points to.
@@ -210,189 +84,142 @@ impl Server {
 
     pub async fn handle(&self, request: Request) -> Result<Reply, ProtocolError> {
         let done = Ok(Reply::Done(Done {}));
+        let route = &self.router;
         match request {
             Request::ServerInfo => Ok(Reply::ServerInfo(self.info())),
-            Request::Providers => {
-                let _ = self
-                    .providers_ready
-                    .subscribe()
-                    .wait_for(|ready| *ready)
-                    .await;
-                Ok(Reply::Providers(self.models.providers()))
-            }
-            Request::CustomProvider { id } => self
-                .models
-                .custom
-                .get(&id)
-                .map(Reply::CustomProvider)
-                .map_err(failed),
-            Request::SaveCustomProvider(provider) => {
-                self.models.custom.save(provider).map_err(failed)?;
-                let _ = self.events.send(Event::ProvidersChanged);
-                done
-            }
-            Request::ProbeCustomProvider(probe) => {
-                let known = self.models.known();
-                self.models.custom.probe(&self.models.core, &known, probe).await.map(Reply::CustomProbe).map_err(failed)
-            }
-            Request::CheckCustomKeys { id } => {
-                self.models.custom.get(&id).map_err(failed)?;
-                let models = self.models.clone();
-                let events = self.events.clone();
-                tokio::spawn(async move {
-                    let notify = || {
-                        let _ = events.send(Event::ProviderUpdated { provider: id.clone() });
-                    };
-                    let _ = models.custom.check_keys(&models.core, &id, notify).await;
-                });
-                done
-            }
-            Request::RemoveCustomProvider { id } => {
-                self.models.custom.remove(&id).map_err(failed)?;
-                let _ = self.events.send(Event::ProvidersChanged);
-                done
-            }
-            Request::ProviderCatalog => Ok(Reply::Catalog(self.catalog())),
-            Request::SetProviderEnabled { provider, enabled } => self.set_enabled(&provider, enabled),
+            Request::Providers => Ok(Reply::Providers(route.providers().await.convert())),
+            Request::CustomProvider { id } => Ok(Reply::CustomProvider(route.custom_provider(&id).map_err(failed)?.convert())),
+            Request::SaveCustomProvider(provider) => complete(route.save_custom(provider.convert())),
+            Request::ProbeCustomProvider(probe) => Ok(Reply::CustomProbe(route.probe_custom(probe.convert()).await.map_err(failed)?.convert())),
+            Request::CheckCustomKeys { id } => complete(route.check_custom_keys(id)),
+            Request::RemoveCustomProvider { id } => complete(route.remove_custom(&id)),
+            Request::ProviderCatalog => Ok(Reply::Catalog(route.catalog().convert())),
+            Request::SetProviderEnabled { provider, enabled } => complete(route.set_enabled(&provider, enabled)),
             Request::ProviderAccounts { provider } => self.accounts(&provider),
-            Request::ProviderUsage { provider } => self.usage(&provider),
+            Request::ProviderUsage { provider } => Ok(Reply::Usage(route.usage(&provider).map_err(failed)?.convert())),
             Request::ProviderLogin { provider, language, timezone } => self.login(&provider, language, timezone).await,
-            Request::ProviderLoginFinish { provider, code } => self.finish_login(&provider, &code).await,
-            Request::ProviderAddKeys { provider, keys } => self.add_keys(&provider, keys),
-            Request::ProviderImportCookies { provider, cookie } => {
-                if provider != claudeaccchat::ID { return Err(failed("This provider does not support cookie import".into())); }
-                self.claudeaccchat.import(&cookie).await.map_err(failed)?;
-                Ok(Reply::Done(Done {}))
-            },
-            Request::ProviderRemove { provider, email, id } => self.remove(&provider, Some(&email), id.as_deref()),
+            Request::ProviderLoginFinish { provider, code } => complete(route.finish_login(&provider, &code).await),
+            Request::ProviderAddKeys { provider, keys } => complete(route.add_keys(&provider, keys)),
+            Request::ProviderImportCookies { provider, cookie } => complete(route.import_cookies(&provider, &cookie).await),
+            Request::ProviderRemove { provider, email, id } => complete(route.remove(&provider, Some(&email), id.as_deref())),
             Request::ProviderSetAccountEnabled { provider, email, id, enabled } => {
-                self.set_account_enabled(&provider, &email, id.as_deref(), enabled)
+                complete(route.set_account_enabled(&provider, &email, id.as_deref(), enabled))
             }
-            Request::ProviderRemoveAll { provider } => self.remove(&provider, None, None),
-            Request::ProviderCheckAll { provider } => self.check_all(&provider),
-            Request::ProviderPreferFree { provider } => Ok(Reply::PreferFree(self.prefer_free(&provider)?)),
-            Request::SetProviderPreferFree { provider, enabled } => {
-                self.set_prefer_free(&provider, enabled)?;
-                done
-            }
+            Request::ProviderRemoveAll { provider } => complete(route.remove(&provider, None, None)),
+            Request::ProviderCheckAll { provider } => complete(route.check_all(&provider)),
+            Request::ProviderPreferFree { provider } => Ok(Reply::PreferFree(route.prefer_free(&provider).map_err(failed)?)),
+            Request::SetProviderPreferFree { provider, enabled } => complete(route.set_prefer_free(&provider, enabled)),
             Request::ProviderVerification { provider, email } => {
-                if provider != aistudio::ID {
-                    return Err(failed("This provider has no verification".into()));
-                }
-                let qr = self.aistudio.verification_qr(&email).map_err(failed)?;
+                let qr = route.verification(&provider, &email).map_err(failed)?;
                 Ok(Reply::VerificationQr(nabu_protocol::VerificationQr { qr }))
             }
-            Request::HiddenModels => Ok(self.hidden_models()),
-            Request::SetModelsHidden { models, hidden } => self.set_models_hidden(models, hidden),
+            Request::HiddenModels => Ok(Reply::HiddenModels(route.hidden_models().convert())),
+            Request::SetModelsHidden { models, hidden } => complete(route.set_models_hidden(models.convert(), hidden)),
             // The old per-provider requests, kept for the old GUI
             Request::AntigravityAccounts => self.accounts("antigravity"),
-            Request::AntigravityQuota => Ok(Reply::Quota(self.antigravity.quota())),
-            Request::AntigravityPreferFree => Ok(Reply::AntigravityPreferFree(self.antigravity.prefer_free())),
+            Request::AntigravityQuota => Ok(Reply::Quota(route.antigravity_quota().convert())),
+            Request::AntigravityPreferFree => Ok(Reply::AntigravityPreferFree(route.prefer_free("antigravity").map_err(failed)?)),
             Request::SetAntigravityPreferFree { enabled } => {
-                self.antigravity.set_prefer_free(enabled).map_err(|error| failed(error.to_string()))?;
+                route.set_prefer_free("antigravity", enabled).map_err(failed)?;
                 done
             }
             Request::AntigravityLogin => self.login("antigravity", None, None).await,
-            Request::AntigravityRemove { email } => self.remove("antigravity", Some(&email), None),
-            Request::AntigravityRemoveAll => self.remove("antigravity", None, None),
+            Request::AntigravityRemove { email } => complete(route.remove("antigravity", Some(&email), None)),
+            Request::AntigravityRemoveAll => complete(route.remove("antigravity", None, None)),
             Request::AntigravityRefresh => {
-                let accounts = self.antigravity.clone();
-                tokio::spawn(async move { accounts.check_all().await });
+                route.refresh_antigravity();
                 done
             }
-            Request::AntigravityCheckAll => self.check_all("antigravity"),
+            Request::AntigravityCheckAll => complete(route.check_all("antigravity")),
             Request::ClaudeAccounts => self.accounts("claude-account"),
-            Request::ClaudeQuota => Ok(Reply::Quota(self.claude.quota())),
+            Request::ClaudeQuota => Ok(Reply::Quota(route.claude_quota().convert())),
             Request::ClaudeLogin => self.login("claude-account", None, None).await,
-            Request::ClaudeLoginFinish { code } => self.finish_login("claude-account", &code).await,
-            Request::ClaudeRemove { email } => self.remove("claude-account", Some(&email), None),
-            Request::ClaudeRemoveAll => self.remove("claude-account", None, None),
-            Request::ClaudeCheckAll => self.check_all("claude-account"),
+            Request::ClaudeLoginFinish { code } => complete(route.finish_login("claude-account", &code).await),
+            Request::ClaudeRemove { email } => complete(route.remove("claude-account", Some(&email), None)),
+            Request::ClaudeRemoveAll => complete(route.remove("claude-account", None, None)),
+            Request::ClaudeCheckAll => complete(route.check_all("claude-account")),
             Request::ChatGptAccounts => self.accounts("chatgpt-account"),
-            Request::ChatGptQuota => Ok(Reply::Quota(self.chatgpt.quota())),
+            Request::ChatGptQuota => Ok(Reply::Quota(route.chatgpt_quota().convert())),
             Request::ChatGptLogin => self.login("chatgpt-account", None, None).await,
             Request::ChatGptImportAuth { path } => {
-                self.chatgpt.import_auth(Path::new(&path)).await.map_err(failed)?;
+                route.import_auth(Path::new(&path)).await.map_err(failed)?;
                 done
             }
-            Request::ChatGptRemove { email } => self.remove("chatgpt-account", Some(&email), None),
-            Request::ChatGptRemoveAll => self.remove("chatgpt-account", None, None),
-            Request::ChatGptCheckAll => self.check_all("chatgpt-account"),
-            Request::ChatGptPreferFree => Ok(Reply::ChatGptPreferFree(self.chatgpt.prefer_free())),
+            Request::ChatGptRemove { email } => complete(route.remove("chatgpt-account", Some(&email), None)),
+            Request::ChatGptRemoveAll => complete(route.remove("chatgpt-account", None, None)),
+            Request::ChatGptCheckAll => complete(route.check_all("chatgpt-account")),
+            Request::ChatGptPreferFree => Ok(Reply::ChatGptPreferFree(route.prefer_free("chatgpt-account").map_err(failed)?)),
             Request::SetChatGptPreferFree { enabled } => {
-                self.chatgpt.set_prefer_free(enabled).map_err(|error| failed(error.to_string()))?;
+                route.set_prefer_free("chatgpt-account", enabled).map_err(failed)?;
                 done
             }
             Request::GrokAccounts => self.accounts("grok-account"),
-            Request::GrokQuota => Ok(Reply::Quota(self.grok.quota())),
+            Request::GrokQuota => Ok(Reply::Quota(route.grok_quota().convert())),
             Request::GrokLogin => self.login("grok-account", None, None).await,
-            Request::GrokRemove { email } => self.remove("grok-account", Some(&email), None),
-            Request::GrokRemoveAll => self.remove("grok-account", None, None),
-            Request::GrokCheckAll => self.check_all("grok-account"),
+            Request::GrokRemove { email } => complete(route.remove("grok-account", Some(&email), None)),
+            Request::GrokRemoveAll => complete(route.remove("grok-account", None, None)),
+            Request::GrokCheckAll => complete(route.check_all("grok-account")),
             Request::ZCodeAccounts => self.accounts("zcode-account"),
-            Request::ZCodeQuota => Ok(Reply::Quota(self.zcode.quota())),
+            Request::ZCodeQuota => Ok(Reply::Quota(route.zcode_quota().convert())),
             Request::ZCodeLogin { language, timezone } => self.login("zcode-account", Some(language), Some(timezone)).await,
-            Request::ZCodeRemove { email } => self.remove("zcode-account", Some(&email), None),
-            Request::ZCodeRemoveAll => self.remove("zcode-account", None, None),
-            Request::ZCodeCheckAll => self.check_all("zcode-account"),
+            Request::ZCodeRemove { email } => complete(route.remove("zcode-account", Some(&email), None)),
+            Request::ZCodeRemoveAll => complete(route.remove("zcode-account", None, None)),
+            Request::ZCodeCheckAll => complete(route.check_all("zcode-account")),
             Request::WorkBuddyAccounts => self.accounts("workbuddy-account"),
-            Request::WorkBuddyCredits => Ok(Reply::Credits(self.workbuddy.credits())),
+            Request::WorkBuddyCredits => Ok(Reply::Credits(route.workbuddy_credits().convert())),
             Request::WorkBuddyLogin => self.login("workbuddy-account", None, None).await,
-            Request::WorkBuddyRemove { email } => self.remove("workbuddy-account", Some(&email), None),
-            Request::WorkBuddyRemoveAll => self.remove("workbuddy-account", None, None),
-            Request::WorkBuddyCheckAll => self.check_all("workbuddy-account"),
+            Request::WorkBuddyRemove { email } => complete(route.remove("workbuddy-account", Some(&email), None)),
+            Request::WorkBuddyRemoveAll => complete(route.remove("workbuddy-account", None, None)),
+            Request::WorkBuddyCheckAll => complete(route.check_all("workbuddy-account")),
             Request::DeepAiAccounts => self.accounts("deepai-account"),
-            Request::DeepAiCredits => Ok(Reply::Credits(self.deepai.credits())),
+            Request::DeepAiCredits => Ok(Reply::Credits(route.deepai_credits().convert())),
             Request::DeepAiLogin => self.login("deepai-account", None, None).await,
-            Request::DeepAiRemove { email, id } => self.remove("deepai-account", Some(&email), id.as_deref()),
-            Request::DeepAiRemoveAll => self.remove("deepai-account", None, None),
-            Request::DeepAiCheckAll => self.check_all("deepai-account"),
+            Request::DeepAiRemove { email, id } => complete(route.remove("deepai-account", Some(&email), id.as_deref())),
+            Request::DeepAiRemoveAll => complete(route.remove("deepai-account", None, None)),
+            Request::DeepAiCheckAll => complete(route.check_all("deepai-account")),
             Request::AgentRouterAccounts => self.accounts("agentrouter"),
-            Request::AgentRouterAdd { keys } => self.add_keys("agentrouter", keys),
-            Request::AgentRouterRemove { email } => self.remove("agentrouter", Some(&email), None),
-            Request::AgentRouterRemoveAll => self.remove("agentrouter", None, None),
-            Request::AgentRouterCheckAll => self.check_all("agentrouter"),
+            Request::AgentRouterAdd { keys } => complete(route.add_keys("agentrouter", keys)),
+            Request::AgentRouterRemove { email } => complete(route.remove("agentrouter", Some(&email), None)),
+            Request::AgentRouterRemoveAll => complete(route.remove("agentrouter", None, None)),
+            Request::AgentRouterCheckAll => complete(route.check_all("agentrouter")),
             Request::ClaudenAccounts => self.accounts("clauden"),
-            Request::ClaudenAdd { keys } => self.add_keys("clauden", keys),
-            Request::ClaudenRemove { email } => self.remove("clauden", Some(&email), None),
-            Request::ClaudenRemoveAll => self.remove("clauden", None, None),
-            Request::ClaudenCheckAll => self.check_all("clauden"),
+            Request::ClaudenAdd { keys } => complete(route.add_keys("clauden", keys)),
+            Request::ClaudenRemove { email } => complete(route.remove("clauden", Some(&email), None)),
+            Request::ClaudenRemoveAll => complete(route.remove("clauden", None, None)),
+            Request::ClaudenCheckAll => complete(route.check_all("clauden")),
             Request::GeminiAccounts => self.accounts("gemini"),
-            Request::GeminiAdd { keys } => self.add_keys("gemini", keys),
-            Request::GeminiRemove { email } => self.remove("gemini", Some(&email), None),
-            Request::GeminiRemoveAll => self.remove("gemini", None, None),
-            Request::GeminiCheckAll => self.check_all("gemini"),
+            Request::GeminiAdd { keys } => complete(route.add_keys("gemini", keys)),
+            Request::GeminiRemove { email } => complete(route.remove("gemini", Some(&email), None)),
+            Request::GeminiRemoveAll => complete(route.remove("gemini", None, None)),
+            Request::GeminiCheckAll => complete(route.check_all("gemini")),
             Request::NvidiaBuildAccounts => self.accounts("nvidiabuild"),
-            Request::NvidiaBuildAdd { keys } => self.add_keys("nvidiabuild", keys),
-            Request::NvidiaBuildRemove { email } => self.remove("nvidiabuild", Some(&email), None),
-            Request::NvidiaBuildRemoveAll => self.remove("nvidiabuild", None, None),
-            Request::NvidiaBuildCheckAll => self.check_all("nvidiabuild"),
+            Request::NvidiaBuildAdd { keys } => complete(route.add_keys("nvidiabuild", keys)),
+            Request::NvidiaBuildRemove { email } => complete(route.remove("nvidiabuild", Some(&email), None)),
+            Request::NvidiaBuildRemoveAll => complete(route.remove("nvidiabuild", None, None)),
+            Request::NvidiaBuildCheckAll => complete(route.check_all("nvidiabuild")),
             Request::CoArenaAccounts => self.accounts("coarena"),
-            Request::CoArenaDirectChecks => Ok(Reply::CoArenaDirectChecks(self.coarena.direct_checks())),
+            Request::CoArenaDirectChecks => Ok(Reply::CoArenaDirectChecks(route.coarena_direct_checks())),
             Request::SetCoArenaDirectChecks { enabled } => {
-                self.coarena.set_direct_checks(enabled).map_err(|error| failed(error.to_string()))?;
+                route.set_coarena_direct_checks(enabled).map_err(failed)?;
                 done
             }
-            Request::CoArenaExperimentalContext => Ok(Reply::CoArenaExperimentalContext(self.coarena.experimental_context())),
+            Request::CoArenaExperimentalContext => Ok(Reply::CoArenaExperimentalContext(route.coarena_experimental_context())),
             Request::SetCoArenaExperimentalContext { enabled } => {
-                self.coarena.set_experimental_context(enabled).map_err(|error| failed(error.to_string()))?;
+                route.set_coarena_experimental_context(enabled).map_err(failed)?;
                 done
             }
-            Request::ClaudeChatFreeLimit => Ok(Reply::ClaudeChatFreeLimit(self.claudeaccchat.free_limit())),
+            Request::ClaudeChatFreeLimit => Ok(Reply::ClaudeChatFreeLimit(route.claudeaccchat_free_limit())),
             Request::SetClaudeChatFreeLimit { enabled } => {
-                self.claudeaccchat.set_free_limit(enabled).map_err(|error| failed(error.to_string()))?;
+                route.set_claudeaccchat_free_limit(enabled).map_err(failed)?;
                 done
             }
             Request::CoArenaQuota => {
-                let quota = self.coarena.coarena_quota();
-                let accounts = self.coarena.clone();
-                tokio::spawn(async move { accounts.refresh_coarena().await });
-                Ok(Reply::CoArenaQuota(quota))
+                Ok(Reply::CoArenaQuota(route.coarena_quota().convert()))
             }
-            Request::CoArenaAdd { keys } => self.add_keys("coarena", keys),
-            Request::CoArenaRemove { email } => self.remove("coarena", Some(&email), None),
-            Request::CoArenaRemoveAll => self.remove("coarena", None, None),
-            Request::CoArenaCheckAll => self.check_all("coarena"),
+            Request::CoArenaAdd { keys } => complete(route.add_keys("coarena", keys)),
+            Request::CoArenaRemove { email } => complete(route.remove("coarena", Some(&email), None)),
+            Request::CoArenaRemoveAll => complete(route.remove("coarena", None, None)),
+            Request::CoArenaCheckAll => complete(route.check_all("coarena")),
             Request::SessionList { directory } => {
                 Ok(Reply::Sessions(self.sessions.list(&directory)))
             }
@@ -454,6 +281,7 @@ impl Server {
                 .map(|_| Reply::Done(Done {}))
                 .map_err(failed),
             Request::SessionQueue { session_id } => Ok(Reply::Queue(self.sessions.queue(&session_id))),
+            Request::SessionAccepted { session_id, message_id } => Ok(Reply::Accepted(self.sessions.accepted(&session_id, &message_id))),
             Request::SessionDequeue { session_id, message_id } => self
                 .sessions
                 .dequeue(&session_id, &message_id)
@@ -550,7 +378,11 @@ impl Server {
             Request::ProjectList => Ok(Reply::Projects(self.projects.list())),
             Request::ProjectAdd { path, name } => self.projects.add(path, name).map(Reply::Projects).map_err(failed),
             Request::ProjectRename { path, name } => self.projects.rename(&path, name).map(Reply::Projects).map_err(failed),
-            Request::ProjectRemove { path } => self.projects.remove(&path).map(Reply::Projects).map_err(failed),
+            Request::ProjectRemove { path } => {
+                let projects = self.projects.remove(&path).map_err(failed)?;
+                self.file_watchers.remove(&path);
+                Ok(Reply::Projects(projects))
+            }
             Request::ProjectReorder { paths } => self.projects.reorder(&paths).map(Reply::Projects).map_err(failed),
             Request::GitBranches { directory } => blocking(move || projects::branches(&directory)).await.map(Reply::Branches),
             Request::GitSwitch { directory, branch } => {
@@ -566,6 +398,15 @@ impl Server {
     }
 
     // Checks report progress through events, so the request returns at once.
+    fn accounts(&self, provider: &str) -> Result<Reply, ProtocolError> {
+        Ok(Reply::Accounts(self.router.accounts(provider).map_err(failed)?.convert()))
+    }
+
+    async fn login(&self, provider: &str, language: Option<String>, timezone: Option<String>) -> Result<Reply, ProtocolError> {
+        let url = self.router.login(provider, language, timezone).await.map_err(failed)?;
+        Ok(Reply::Login(nabu_protocol::LoginStarted { url }))
+    }
+
     fn info(&self) -> ServerInfo {
         ServerInfo {
             name: "nabu".into(),
@@ -583,8 +424,8 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
     tokio::task::spawn_blocking(work).await.map_err(|err| failed(err.to_string()))?.map_err(failed)
 }
 
-fn proxy_from_env() -> Option<Proxy> {
-    Some(Proxy::parse(nabu_network::proxy_url()).expect("valid proxy gateway URL"))
+fn complete(result: Result<(), String>) -> Result<Reply, ProtocolError> {
+    result.map(|_| Reply::Done(Done {})).map_err(failed)
 }
 
 #[cfg(test)]
@@ -620,6 +461,40 @@ mod tests {
             Ok(Reply::Done(_))
         ));
         let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[tokio::test]
+    async fn custom_provider_survives_the_gui_request_and_restart() {
+        let path = std::env::temp_dir().join(format!("nabu-route-{}", nabu_route::testing::new_key()));
+        let server = Server::new(&path);
+        let mut events = server.subscribe();
+        let request: nabu_protocol::ClientMessage = serde_json::from_value(serde_json::json!({
+            "id": 1, "method": "saveCustomProvider", "params": {
+                "id": "local", "name": "Local", "kind": "advanced", "protocol": "openAiChat",
+                "baseUrl": "http://127.0.0.1:8080/v1", "smartRouting": false,
+                "models": [{"id": "example", "input": 96000, "context": 128000, "images": true, "efforts": ["high"]}],
+                "keys": [{"type": "value", "value": "test-key-not-for-display"}],
+                "edit": false
+            }
+        })).unwrap();
+        assert!(matches!(server.handle(request.request).await, Ok(Reply::Done(_))));
+        assert!(matches!(events.try_recv(), Ok(Event::ProvidersChanged)));
+        drop(server);
+
+        let server = Server::new(&path);
+        let query = Request::CustomProvider { id: "local".into() };
+        let Reply::CustomProvider(saved) = server.handle(query).await.unwrap() else { panic!("missing provider") };
+        assert!(!saved.config.smart_routing);
+        assert!(saved.config.models[0].images);
+        assert_eq!(saved.config.models[0].efforts, ["high"]);
+        assert_eq!(saved.keys.len(), 1);
+        assert!(!serde_json::to_string(&saved).unwrap().contains("test-key-not-for-display"));
+        server.start().await;
+        let Reply::Providers(list) = server.handle(Request::Providers).await.unwrap() else { panic!("missing models") };
+        let provider = list.iter().find(|p| p.id == "local").unwrap();
+        assert_eq!(provider.models[0].context, 96000);
+        assert!(list.iter().any(|p| p.id == sessions::test_model::PROVIDER));
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[tokio::test]

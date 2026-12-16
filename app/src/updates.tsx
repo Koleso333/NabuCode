@@ -12,7 +12,7 @@ export const updateChannels: UpdateChannel[] = ["stable", "beta", "nightly"];
 type Update = { version: string; notes: string | null };
 
 // The notes of the update being installed wait here for the first start of the new version
-const notesKey = "everyend-update-notes";
+const notesKey = "alwaysend-update-notes";
 const demoUpdate: Update = { version: "0.1.2", notes: "- Updates: Stable, Beta or Nightly\n- Chrome extension setup in Settings → Browser" };
 
 const [version, setVersion] = createSignal("");

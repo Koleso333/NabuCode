@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use globset::{GlobBuilder, GlobMatcher};
-use ncore::core::ir::ToolDef;
+use nabu_route::ir::ToolDef;
 use serde_json::{Value, json};
 
 use super::{listing, opt_str, root, shown, size, str_list, walk};
