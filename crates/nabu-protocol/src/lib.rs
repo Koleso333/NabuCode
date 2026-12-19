@@ -30,6 +30,24 @@ pub enum Request {
     SetProviderEnabled { provider: String, enabled: bool },
     ProviderAccounts { provider: String },
     ProviderUsage { provider: String },
+    /// Asks the provider for fresh quotas of one account, or of all with no `id` (ChatGPT).
+    ProviderRefreshQuota {
+        provider: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    ProxySettings,
+    /// Manual mode uses `host` and `port`.
+    ProxySetMode { mode: ProxyMode, host: String, port: u16 },
+    ProxySaveProfile(ProxyProfileInput),
+    /// Refused while something is assigned to the profile.
+    ProxyDeleteProfile { id: String },
+    /// `scope`: "*", a provider or "provider/account key"; an empty `id` drops the assignment.
+    ProxyAssign { scope: String, id: String },
+    /// The outside IP a profile shows.
+    ProxyTest { id: String },
+    /// Turning traffic off stops running sessions; turning it on checks the providers again.
+    ProxySetBlocked { blocked: bool },
     /// Starts a browser sign-in; ZCode also wants the person's language and time zone.
     ProviderLogin {
         provider: String,
@@ -374,6 +392,8 @@ pub enum Reply {
     Providers(Vec<Provider>),
     Catalog(Vec<ProviderEntry>),
     Usage(Vec<UsageBar>),
+    ProxySettings(ProxySettings),
+    ProxyTest(ProxyTest),
     Context(ContextParts),
     Skills(Vec<SkillInfo>),
     SkillSources(Vec<SkillSource>),
@@ -450,6 +470,67 @@ pub struct GitChange {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerificationQr {
     pub qr: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProxyMode {
+    Auto,
+    Manual,
+    Profiles,
+}
+
+/// The password never leaves the server; `has_password` says one is saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyProfile {
+    pub id: String,
+    pub name: String,
+    /// "http", "https" or "socks5"
+    pub protocol: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub has_password: bool,
+    /// Only the main profile, until a proxy is set in it
+    pub direct: bool,
+}
+
+/// No `id`: a new profile. No `password`: the saved one stays; an empty one removes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyProfileInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    pub protocol: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    /// Accepted only while the main profile still goes direct
+    #[serde(default)]
+    pub direct: bool,
+}
+
+/// `assignments` values: "auto", "direct" or a profile id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxySettings {
+    pub mode: ProxyMode,
+    pub host: String,
+    pub port: u16,
+    pub profiles: Vec<ProxyProfile>,
+    pub assignments: std::collections::BTreeMap<String, String>,
+    /// All traffic is off, except updates of NabuCode itself.
+    pub blocked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProxyTest {
+    pub ip: String,
+    pub ms: u64,
 }
 
 /// Reply for requests whose effect arrives as events.
@@ -880,6 +961,11 @@ pub struct Account {
     pub email: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Stable local id, never a credential; proxy assignments use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<UsageBar>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_credits: Option<f64>,
     /// Plan: `free`, `pro`, `ultra`, `max`, ...; `None` until checked.

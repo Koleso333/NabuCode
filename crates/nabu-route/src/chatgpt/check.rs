@@ -88,7 +88,7 @@ pub async fn models(
     plugin: &ChatGptSub,
     net: &HyperTransport,
     client_version: &str,
-) -> Result<Vec<Model>, String> {
+) -> Result<(Vec<Model>, Value), String> {
     let catalog = plugin
         .models(net, client_version)
         .await
@@ -107,10 +107,11 @@ pub async fn models(
     // The backend puts the newest model first, but Astra is the strongest line.
     models.sort_by_key(|m| model_line(m) != "astra");
     mark_older(&mut models);
-    Ok(models)
+    Ok((models, catalog))
 }
 
 pub struct Usage {
+    pub fetched_at_ms: Option<u64>,
     pub plan: Option<String>,
     pub email: Option<String>,
     pub quota: Vec<Quota>,
@@ -118,27 +119,36 @@ pub struct Usage {
 
 /// Plan, email and the rate-limit windows as quota bars.
 pub async fn usage(plugin: &ChatGptSub, net: &HyperTransport) -> Usage {
-    let Ok(snapshot) = plugin.usage(net).await else {
+    read_usage(plugin, net, false, true).await
+}
+
+pub async fn read_usage(plugin: &ChatGptSub, net: &HyperTransport, force: bool, allow_stale: bool) -> Usage {
+    let Ok(snapshot) = plugin.read_usage(net, force).await else {
         return Usage {
+            fetched_at_ms: None,
             plan: None,
             email: None,
             quota: Vec::new(),
         };
     };
+    if snapshot.stale && !allow_stale {
+        return Usage { fetched_at_ms: None, plan: None, email: None, quota: Vec::new() };
+    }
     let value = &snapshot.value;
     let limits = &value["rate_limit"];
     let quota = ["primary_window", "secondary_window"]
         .iter()
-        .filter_map(|key| window(&limits[*key]))
+        .filter_map(|key| window_at(&limits[*key], (snapshot.fetched_at / 1000) as i64))
         .collect();
     Usage {
+        fetched_at_ms: Some(snapshot.fetched_at),
         plan: value["plan_type"].as_str().map(plan_name),
         email: value["email"].as_str().map(str::to_owned),
         quota,
     }
 }
 
-fn window(window: &Value) -> Option<Quota> {
+fn window_at(window: &Value, fetched_at: i64) -> Option<Quota> {
     let used = window["used_percent"].as_f64()?;
     let family = match window["limit_window_seconds"].as_u64() {
         Some(18_000) => "5h".to_owned(),
@@ -152,7 +162,7 @@ fn window(window: &Value) -> Option<Quota> {
         .or_else(|| {
             window["reset_after_seconds"]
                 .as_i64()
-                .map(|s| chrono::Utc::now().timestamp() + s)
+                .and_then(|s| fetched_at.checked_add(s))
         })
         .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
         .map(|at| at.to_rfc3339());
@@ -230,15 +240,17 @@ mod tests {
 
     #[test]
     fn windows_become_quota() {
-        let five = window(&json!({"used_percent": 25.0, "limit_window_seconds": 18000, "reset_at": 1_800_000_000})).unwrap();
+        let five = window_at(&json!({"used_percent": 25.0, "limit_window_seconds": 18000, "reset_at": 1_800_000_000}), 0).unwrap();
         assert_eq!((five.family.as_str(), five.remaining), ("5h", 0.75));
         assert!(five.reset.unwrap().starts_with("2027-01-15T"));
         assert_eq!(
-            window(&json!({"used_percent": 100, "limit_window_seconds": 604800}))
+            window_at(&json!({"used_percent": 100, "limit_window_seconds": 604800}), 0)
                 .unwrap()
                 .family,
             "week"
         );
+        assert_eq!(window_at(&json!({"used_percent": 30, "reset_after_seconds": 60}), 100)
+            .unwrap().reset.as_deref(), Some("1970-01-01T00:02:40+00:00"));
         assert_eq!(plan_name("pro"), "Pro");
     }
 }

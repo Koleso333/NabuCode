@@ -3,6 +3,7 @@
 mod dropped;
 mod editors;
 mod fonts;
+mod notify;
 mod server;
 mod updates;
 
@@ -21,14 +22,10 @@ fn server_status(sidecar: tauri::State<Sidecar>) -> Status {
     sidecar.status()
 }
 
+/// The server saved proxy.json; the window's own traffic takes it too
 #[tauri::command]
-fn proxy_config() -> nabu_network::Config {
-    nabu_network::load_config()
-}
-
-#[tauri::command]
-fn proxy_save(config: nabu_network::Config) -> Result<(), String> {
-    nabu_network::save_config(&config)
+fn proxy_reload() {
+    nabu_network::reload();
 }
 
 #[tauri::command]
@@ -143,8 +140,11 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::Updates::default())
+        .manage(notify::Toasts::default())
         .setup(|app| {
             app.manage(Sidecar::start(app.handle().clone()));
+            #[cfg(windows)]
+            notify::register(app.handle());
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("/".into()))
                 .proxy_url(nabu_network::proxy_url().parse()?)
                 .title("NabuCode")
@@ -162,7 +162,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![app_version, server_status, server_restart, proxy_config, proxy_save, start_folder, project_root, theme_choice, open_project, show_main, fonts::font_catalog, fonts::font_install, dropped::dropped_items, dropped::read_dropped, dropped::clipboard_files, editors::editors, editors::editor_info, editors::open_in_editor, editors::reveal_in_explorer, updates::updates_supported, updates::update_check, updates::update_install, updates::update_cancel])
+        .invoke_handler(tauri::generate_handler![app_version, server_status, server_restart, proxy_reload, start_folder, project_root, theme_choice, open_project, show_main, notify::notify, fonts::font_catalog, fonts::font_install, dropped::dropped_items, dropped::read_dropped, dropped::clipboard_files, editors::editors, editors::editor_info, editors::open_in_editor, editors::reveal_in_explorer, updates::updates_supported, updates::update_check, updates::update_install, updates::update_cancel])
         .run(tauri::generate_context!())
         .expect("failed to run NabuCode");
 }

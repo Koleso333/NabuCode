@@ -293,14 +293,60 @@ impl Switches {
     }
 }
 
+/// Checks wait while traffic is off; one skipped or cut off then is missed and runs once traffic is back.
+#[derive(Clone)]
+pub(crate) struct Pause {
+    off: tokio::sync::watch::Sender<bool>,
+    missed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Default for Pause {
+    fn default() -> Self {
+        Self { off: tokio::sync::watch::channel(false).0, missed: Default::default() }
+    }
+}
+
+impl Pause {
+    pub fn set(&self, off: bool) {
+        self.off.send_replace(off);
+    }
+
+    pub fn take_missed(&self) -> bool {
+        self.missed.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `missable`: skipping it leaves something unknown, as a periodic check does not.
+    pub async fn run<T>(&self, check: impl Future<Output = T>, missable: bool) {
+        let miss = || if missable { self.missed.store(true, std::sync::atomic::Ordering::Relaxed) };
+        if *self.off.borrow() {
+            return miss();
+        }
+        let mut off = self.off.subscribe();
+        tokio::select! {
+            _ = check => {}
+            _ = off.wait_for(|off| *off) => miss(),
+        }
+    }
+}
+
 /// The built-in providers, for checking them apart from the server.
 #[derive(Clone)]
 pub(crate) struct Registry {
     handles: Vec<(&'static str, ProviderAuth, Handle)>,
     switches: Arc<Switches>,
+    pub pause: Pause,
 }
 
 impl Registry {
+    /// Checks the providers that are on of these kinds; `periodic` only rechecks the limited ones.
+    pub async fn check(&self, auths: &[ProviderAuth], periodic: bool) {
+        let handles = auths.iter().flat_map(|auth| self.enabled(*auth));
+        let checks = futures_util::future::join_all(handles.map(|handle| async move {
+            if periodic { handle.check_periodic().await } else { handle.check_all().await }
+        }));
+        self.pause.run(checks, !periodic).await;
+    }
+
     /// The providers that are on, account ones or key ones.
     pub fn enabled(&self, auth: ProviderAuth) -> Vec<Handle> {
         self.handles
@@ -384,7 +430,7 @@ impl Router {
 
     pub(crate) fn registry(&self) -> Registry {
         let handles = BUILTIN.iter().filter_map(|(id, _, auth)| Some((*id, *auth, self.handle_of(id)?))).collect();
-        Registry { handles, switches: self.models.switches.clone() }
+        Registry { handles, switches: self.models.switches.clone(), pause: self.pause.clone() }
     }
 
     pub fn catalog(&self) -> Vec<ProviderEntry> {
@@ -488,7 +534,8 @@ impl Router {
     pub fn check_all(&self, provider: &str) -> Result<(), String> {
         // Custom providers are never checked
         if let Some(handle) = self.handle_of(provider) {
-            tokio::spawn(async move { handle.check_all().await });
+            let pause = self.pause.clone();
+            tokio::spawn(async move { pause.run(handle.check_all(), true).await });
         }
         Ok(())
     }
@@ -548,5 +595,19 @@ mod tests {
         let [balance] = credits(Some(Credits { remaining: 30.0, total: 100.0, reset: None })).try_into().unwrap();
         assert_eq!((balance.used, balance.total, balance.unit), (70.0, 100.0, UsageUnit::Credits));
         assert!(credits(None).is_empty());
+    }
+
+    #[tokio::test]
+    async fn paused_checks_are_missed_only_when_they_matter() {
+        let pause = Pause::default();
+        pause.set(true);
+        pause.run(async {}, false).await;
+        assert!(!pause.take_missed());
+        pause.run(async { panic!("ran while traffic is off") }, true).await;
+        assert!(pause.take_missed());
+        pause.set(false);
+        let cut = pause.clone();
+        pause.run(async move { cut.set(true); std::future::pending::<()>().await }, true).await;
+        assert!(pause.take_missed());
     }
 }

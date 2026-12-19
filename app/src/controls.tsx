@@ -84,15 +84,25 @@ export function Ring(props: { fraction: number; size?: number; loading?: boolean
 }
 
 // Call inside onMount: closes on outside click, Escape, outer scroll and resize
+// Open popups, newest last: a popup opened over another (a choice in a dialog) is part of it for clicks, and Escape closes only the top one
+const layers: HTMLElement[] = [];
+
 export function closeOnOutside(menu: HTMLElement, trigger: HTMLElement | undefined, onClose: () => void) {
-  const outside = (event: PointerEvent) => { if (!menu.contains(event.target as Node) && !trigger?.contains(event.target as Node)) onClose(); };
-  const escape = (event: KeyboardEvent) => { if (!menu.inert && event.key === "Escape") { event.stopImmediatePropagation(); onClose(); } };
-  const scroll = (event: Event) => { if (!menu.contains(event.target as Node)) onClose(); };
+  layers.push(menu);
+  const inside = (target: Node) => menu.contains(target) || layers.slice(layers.indexOf(menu) + 1).some(layer => layer.contains(target));
+  const outside = (event: PointerEvent) => { if (!inside(event.target as Node) && !trigger?.contains(event.target as Node)) onClose(); };
+  const escape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || layers.findLast(layer => !layer.inert) !== menu) return;
+    event.stopImmediatePropagation();
+    onClose();
+  };
+  const scroll = (event: Event) => { if (!inside(event.target as Node)) onClose(); };
   window.addEventListener("pointerdown", outside, true);
   window.addEventListener("keydown", escape, true);
   window.addEventListener("scroll", scroll, true);
   window.addEventListener("resize", onClose);
   onCleanup(() => {
+    layers.splice(layers.indexOf(menu), 1);
     window.removeEventListener("pointerdown", outside, true);
     window.removeEventListener("keydown", escape, true);
     window.removeEventListener("scroll", scroll, true);
@@ -163,15 +173,17 @@ export function MenuItem(props: { icon: string; label: string; onClick: () => vo
 }
 
 // Closes on a click outside when onClose is given; a close button is drawn for onCloseButton
-export function Dialog(props: { title: string; role?: "dialog" | "alertdialog"; onClose?: () => void; onCloseButton?: () => void; children: JSX.Element }) {
+export function Dialog(props: {
+  title: string; titleExtra?: JSX.Element; role?: "dialog" | "alertdialog"; class?: string; onClose?: () => void; onCloseButton?: () => void; children: JSX.Element
+}) {
   let card!: HTMLDivElement;
   onMount(() => {
     if (props.onClose) closeOnOutside(card, undefined, props.onClose);
     card.querySelector<HTMLElement>(".confirm-actions button:last-child")?.focus();
   });
   return <Portal><div class="dialog-backdrop">
-    <div ref={card} class="confirm-dialog panel-frame" role={props.role ?? "dialog"} aria-modal="true" aria-label={props.title}>
-      <div class="dialog-head"><h2>{props.title}</h2>
+    <div ref={card} class={`confirm-dialog panel-frame ${props.class ?? ""}`} role={props.role ?? "dialog"} aria-modal="true" aria-label={props.title}>
+      <div class="dialog-head"><div class="dialog-title"><h2>{props.title}</h2>{props.titleExtra}</div>
         <Show when={props.onCloseButton}>{close => <IconButton name="close" label={tr().common.close} size={14} width={22} onClick={close()} />}</Show>
       </div>
       {props.children}

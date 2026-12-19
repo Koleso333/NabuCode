@@ -150,6 +150,26 @@ impl Transport for Mock {
     }
 }
 
+#[tokio::test]
+async fn native_codex_keeps_tools_turn_state_and_limits() {
+    let mock = Mock::default();
+    let plugin = ChatGptSub::new(Arc::new(MemoryStore::new(credentials(false))));
+    let payload = json!({"model":"fixture","prompt_cache_key":"thread",
+        "tools":[{"type":"custom","name":"apply_patch"}],
+        "input":[{"type":"reasoning","encrypted_content":"opaque"}]});
+    for compact in [false, true] {
+        let reply = plugin.codex_response(&mock, payload.to_string().into(), compact, Some("state".into())).await.unwrap();
+        assert_eq!(reply.header("x-codex-primary-used-percent"), Some("13"));
+        let seen = mock.seen.lock().unwrap();
+        let req = seen.last().unwrap();
+        assert_eq!(req.url.ends_with("/responses/compact"), compact);
+        assert_eq!(header(&req.headers, "x-codex-turn-state"), Some("state"));
+        assert_eq!(header(&req.headers, "session_id"), Some("thread"));
+        assert_eq!(header(&req.headers, "accept"), Some(if compact { "application/json" } else { "text/event-stream" }));
+        assert_eq!(serde_json::from_slice::<Value>(&req.body).unwrap(),payload);
+    }
+}
+
 fn setup(
     mock: Arc<Mock>,
     store: Arc<dyn CredentialStore>,

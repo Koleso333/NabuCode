@@ -370,7 +370,29 @@ impl Accounts {
 
     pub async fn import(&self, raw: &str) -> Result<(), String> {
         let _guard = self.checking.lock().await;
-        let cookies = cookies::import(raw)?;
+        let batch = cookies::import_many(raw)?;
+        let total = batch.len();
+        let mut imported = 0usize;
+        let mut last_err = None;
+        for (idx, cookies) in batch.into_iter().enumerate() {
+            match self.import_one(cookies).await {
+                Ok(()) => imported += 1,
+                Err(err) => {
+                    if total == 1 {
+                        return Err(err);
+                    }
+                    eprintln!("[ClaudeAccChat] batch import #{}/{} failed: {err}", idx + 1, total);
+                    last_err = Some(err);
+                }
+            }
+        }
+        if imported == 0 {
+            return Err(last_err.unwrap_or_else(|| "No valid Claude Chat cookies found".into()));
+        }
+        Ok(())
+    }
+
+    async fn import_one(&self, cookies: Vec<StoredCookie>) -> Result<(), String> {
         let organization = cookies
             .iter()
             .find(|c| c.name == "lastActiveOrg")

@@ -55,6 +55,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .titlebar.dialog-open { z-index: 31; }
 .titlebar.dialog-open::after { content: ""; position: absolute; inset: 0; background: rgba(0, 0, 0, .3); pointer-events: none; }
 .title-left { position: absolute; left: 9px; top: 7px; display: flex; gap: 11px; }
+.traffic-off { align-self: center; color: var(--critical); font-size: 12px; opacity: .6; white-space: nowrap; pointer-events: none; }
 .title-new-chat.selected .glyph-mask { color: color-mix(in srgb, var(--icon) 80%, var(--strong)); }
 .title-session { position: absolute; inset: 0 313px; text-align: center; font-size: 16px; line-height: 36px; opacity: .7; pointer-events: none; }
 .title-session.active { color: var(--strong); }
@@ -419,6 +420,7 @@ div:has(> .dialog-backdrop) ~ div > .dialog-backdrop { background: transparent; 
 .settings-row-description { color: var(--muted); font-size: 12px; line-height: 16px; }
 .settings-row-control { flex: none; display: flex; align-items: center; gap: 8px; }
 .settings-row-control .choice { max-width: 280px; }
+.settings-row-control .sound-play { height: 32px; }
 .settings-row.provider { min-height: 64px; }
 .settings-row.provider .settings-row-description { padding-left: 32px; }
 .chrome-status { display: inline-flex; align-items: center; gap: 7px; margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
@@ -682,3 +684,24 @@ div:has(> .dialog-backdrop) ~ div > .dialog-backdrop { background: transparent; 
 .project-chip .press { min-width: 0; }
 
 [data-mode="light"] .watermark img { filter: invert(1); }
+
+.account-open { min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.account-open:hover { text-decoration: underline; }
+.account-dialog { width: min(400px, calc(100vw - 32px)); }
+.dialog-title { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.account-dialog h2 { overflow-wrap: anywhere; user-select: text; cursor: text; }
+.dialog-title .copy-button { margin: -2px 0; color: var(--muted); }
+.dialog-title .copy-button:hover { color: var(--strong); }
+.account-details { display: flex; flex-direction: column; gap: 8px; margin: 12px 0 14px; }
+.account-detail { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; font-size: 13px; }
+.account-detail > span:first-child { color: var(--muted); }
+.account-message { color: var(--critical); font-size: 13px; overflow-wrap: anywhere; }
+.account-usage { display: flex; flex-direction: column; gap: 6px; }
+.proxy-form { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px 12px; margin: 12px 0 14px; font-size: 13px; }
+.proxy-form > label { color: var(--muted); }
+.proxy-dialog { width: min(380px, calc(100vw - 32px)); }
+.proxy-form .text-box { width: 100%; }
+.proxy-form .choice { margin-left: -9px; }
+.proxy-form-wide { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); }
+.proxy-form-wide small { display: block; margin-top: 2px; font-size: 12px; opacity: .8; }
+.proxy-profile .icon-button { height: 26px; color: var(--muted); }

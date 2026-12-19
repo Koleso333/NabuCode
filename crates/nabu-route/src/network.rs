@@ -14,6 +14,10 @@ impl Connection {
         let config = proxy.as_deref().map(Proxy::parse).transpose()?;
         Ok(Self { net: Arc::new(HyperTransport::with_proxy(config)), proxy })
     }
+
+    pub fn proxy(&self) -> Option<&str> {
+        self.proxy.as_deref()
+    }
 }
 
 pub type Resolve = Arc<dyn Fn(&str, &str) -> Connection + Send + Sync>;

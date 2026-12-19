@@ -215,6 +215,10 @@ impl CustomProviders {
 
     /// Finds what the address serves; `known` fills limits the provider doesn't tell.
     pub async fn probe(&self, core: &Core, known: &[Model], input: ProbeCustomProvider) -> Result<CustomProbe, String> {
+        self.discover(core, known, input).await.map(|(probe, _)| probe)
+    }
+
+    async fn discover(&self, core: &Core, known: &[Model], input: ProbeCustomProvider) -> Result<(CustomProbe, bool), String> {
         let key = match input.key.as_deref().map(str::trim).filter(|key| !key.is_empty()) {
             Some(key) => Some(key.to_owned()),
             None => input.provider.as_deref().and_then(|id| self.usable_key(id)),
@@ -248,6 +252,7 @@ impl CustomProviders {
                     }
                     continue;
                 }
+                let native = answer.body["nabu_route"] == 1;
                 let Some((found, models)) = read_models(&answer.body) else {
                     failure.get_or_insert_with(|| format!("{url} answered, but not with a list of models"));
                     continue;
@@ -259,8 +264,9 @@ impl CustomProviders {
                     }
                     None => found,
                 };
-                let models = models.into_iter().map(|model| model.completed(known)).collect();
-                return Ok(CustomProbe { protocol, base_url: root, models });
+                let fallback = if native { &[][..] } else { known };
+                let models = models.into_iter().map(|model| model.completed(fallback)).collect();
+                return Ok((CustomProbe { protocol, base_url: root, models }, native));
             }
         }
         Err(failure.unwrap_or_else(|| "No list of models found at this address".into()))
@@ -288,15 +294,15 @@ impl CustomProviders {
         let mut changed = false;
         for probe in automatic {
             let id = probe.provider.clone().unwrap_or_default();
-            match self.probe(core, known, probe).await {
-                Ok(found) if !found.models.is_empty() => changed |= self.update_models(&id, found.models),
+            match self.discover(core, known, probe).await {
+                Ok((found, native)) if !found.models.is_empty() => changed |= self.update_models(&id, found.models, native),
                 _ => {}
             }
         }
         changed
     }
 
-    fn update_models(&self, id: &str, fresh: Vec<CustomModel>) -> bool {
+    fn update_models(&self, id: &str, fresh: Vec<CustomModel>, native: bool) -> bool {
         let mut providers = self.providers.lock().unwrap();
         let Ok(providers) = providers.as_mut() else {
             return false;
@@ -304,7 +310,7 @@ impl CustomProviders {
         let Some(saved) = providers.get(id) else {
             return false;
         };
-        let models = merge(&saved.config.models, fresh);
+        let models = if native { fresh } else { merge(&saved.config.models, fresh) };
         if models == saved.config.models {
             return false;
         }
@@ -783,14 +789,15 @@ fn read_models(body: &Value) -> Option<(ProviderProtocol, Vec<Found>)> {
     if !items.iter().all(|item| item["id"].is_string()) {
         return None;
     }
-    Some((ProviderProtocol::OpenAiChat, items.iter().filter_map(openai_found).collect()))
+    let native = body["nabu_route"] == 1;
+    Some((ProviderProtocol::OpenAiChat, items.iter().filter_map(|item| openai_found(item, native)).collect()))
 }
 
 fn number(item: &Value, pointers: &[&str]) -> u64 {
     pointers.iter().find_map(|pointer| item.pointer(pointer).and_then(Value::as_u64)).unwrap_or(0)
 }
 
-fn openai_found(item: &Value) -> Option<Found> {
+fn openai_found(item: &Value, native: bool) -> Option<Found> {
     let id = item["id"].as_str()?;
     let images = ["/architecture/input_modalities", "/input_modalities"]
         .iter()
@@ -804,6 +811,13 @@ fn openai_found(item: &Value) -> Option<Found> {
         number(item, &["/max_completion_tokens", "/max_output_tokens", "/top_provider/max_completion_tokens"]),
         images,
     );
+    if native {
+        // Keep the router's exact levels, including provider-specific names and empty lists.
+        let mut found = found;
+        found.model.input = number(item, &["/max_input_tokens"]);
+        found.model.efforts = serde_json::from_value(item["reasoning_efforts"].clone()).unwrap_or_default();
+        return Some(found);
+    }
     Some(found.with_efforts(openai_efforts(item)))
 }
 

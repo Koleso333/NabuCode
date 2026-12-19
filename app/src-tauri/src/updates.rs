@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+use semver::Version;
 use serde::Serialize;
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, State};
@@ -39,8 +40,15 @@ pub async fn update_check(app: AppHandle, updates: State<'_, Updates>, channel: 
         return Err(format!("Unknown channel: {channel}"));
     }
     let url = format!("{MANIFESTS}/{channel}.json").parse().map_err(|error| format!("{error}"))?;
-    let proxy = nabu_network::proxy_url().parse().map_err(|error| format!("{error}"))?;
-    let updater = app.updater_builder().proxy(proxy).endpoints(vec![url]).and_then(|builder| builder.build()).map_err(|error| error.to_string())?;
+    let proxy = nabu_network::updates_proxy_url().parse().map_err(|error| format!("{error}"))?;
+    let built = option_env!("NABUCODE_BUILT").and_then(|time| time.parse().ok());
+    let updater = app
+        .updater_builder()
+        .proxy(proxy)
+        .version_comparator(move |current, remote| is_newer(&current, built, &remote.version, remote.pub_date.map(|date| date.unix_timestamp())))
+        .endpoints(vec![url])
+        .and_then(|builder| builder.build())
+        .map_err(|error| error.to_string())?;
     let update = match updater.check().await {
         Ok(update) => update,
         // GitHub answered without the manifest: no release in this channel yet
@@ -50,6 +58,18 @@ pub async fn update_check(app: AppHandle, updates: State<'_, Updates>, channel: 
     let found = update.as_ref().map(|update| Found { version: update.version.clone(), notes: update.body.clone() });
     *updates.found.lock().unwrap() = update;
     Ok(found)
+}
+
+/// Pre-releases of one version go by build time, so 0.1.4-beta.1 overtakes earlier nightlies and later ones overtake it
+fn is_newer(current: &Version, built: Option<i64>, update: &Version, published: Option<i64>) -> bool {
+    let same_core = (current.major, current.minor, current.patch) == (update.major, update.minor, update.patch);
+    if !same_core || current.pre.is_empty() || update.pre.is_empty() || current == update {
+        return update > current;
+    }
+    match (built, published) {
+        (Some(built), Some(published)) => published > built,
+        _ => update > current,
+    }
 }
 
 /// Downloads the found update with "update-progress" events and starts its installer; NabuCode exits then
@@ -78,5 +98,30 @@ pub fn update_install(app: AppHandle, updates: State<Updates>) -> Result<(), Str
 pub fn update_cancel(updates: State<Updates>) {
     if let Some(task) = updates.download.lock().unwrap().take() {
         task.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn newer(current: &str, built: i64, update: &str, published: i64) -> bool {
+        is_newer(&Version::parse(current).unwrap(), Some(built), &Version::parse(update).unwrap(), Some(published))
+    }
+
+    #[test]
+    fn orders_pre_releases_by_build_time() {
+        assert!(newer("0.1.4-nightly.261216", 100, "0.1.4-beta.1", 200));
+        assert!(newer("0.1.4-beta.1", 200, "0.1.4-nightly.261222", 300));
+        assert!(!newer("0.1.4-nightly.261222", 300, "0.1.4-beta.1", 200));
+        assert!(!newer("0.1.4-beta.1", 200, "0.1.4-beta.1", 200));
+    }
+
+    #[test]
+    fn keeps_semver_across_versions_and_stable() {
+        assert!(newer("0.1.4-nightly.261222", 300, "0.1.4", 200));
+        assert!(!newer("0.1.4", 300, "0.1.4-beta.2", 400));
+        assert!(newer("0.1.4", 300, "0.1.5-nightly.261230", 400));
+        assert!(!newer("0.1.5-nightly.261230", 400, "0.1.4-beta.3", 500));
     }
 }

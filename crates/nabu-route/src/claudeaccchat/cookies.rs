@@ -37,6 +37,27 @@ pub(super) fn header(cookies: &[StoredCookie], path: &str) -> String {
         .join("; ")
 }
 
+pub(super) fn import_many(raw: &str) -> Result<Vec<Vec<StoredCookie>>, String> {
+    if raw.len() > 1_048_576 {
+        return Err("Cookie input is too large".into());
+    }
+    if raw.contains('\t') {
+        return Ok(vec![import(raw)?]);
+    }
+    let mut batch = Vec::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        batch.push(import(line)?);
+    }
+    if batch.is_empty() {
+        return Err("Provide sessionKey/sessionKeyV3 or a complete Cookie header".into());
+    }
+    Ok(batch)
+}
+
 pub(super) fn import(raw: &str) -> Result<Vec<StoredCookie>, String> {
     if raw.len() > 65536 {
         return Err("Cookie input is too large".into());
@@ -64,6 +85,7 @@ fn import_header(raw: &str) -> Result<Vec<StoredCookie>, String> {
         raw.to_owned()
     };
     raw.split(';')
+        .filter(|part| !part.trim().is_empty())
         .map(|part| {
             let parsed = Cookie::parse(part.trim().to_owned()).map_err(|_| "Invalid Cookie header")?;
             stored(parsed.name(), parsed.value(), "/")

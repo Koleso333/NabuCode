@@ -4,7 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { tr } from "./i18n";
 import { Dialog, ConfirmDialog, ContextMenu, Glyph, IconButton, MenuItem, Popover, Press } from "./controls";
-import { Button, Empty, FilterField, Page, Row, Section, TextBox, Toggle, ToggleRow, type Text } from "./settings-parts";
+import { Button, Empty, FilterField, Page, Row, Section, TextBox, TextRow, Toggle, ToggleRow, type Text } from "./settings-parts";
 import { accountsOf, catalog, entryOf, onLoginFailed, providersReady, usageOf, watchProvider } from "./providers";
 import { demoMode } from "./chat/actions";
 import { CopyButton } from "./chat/parts";
@@ -13,6 +13,8 @@ import { UsageLine } from "./usage";
 import { onServerEvent, request } from "./server";
 import { showFailure } from "./errors";
 import { CustomProviderPage, newCustomProvider } from "./settings-custom";
+import { ProxyChoice } from "./settings-proxy";
+import { loadProxy, profilesMode, proxySettings, shownStatus } from "./proxy";
 import type { Model } from "./data";
 
 const isConnected = (entry: ProviderEntry) => entry.accounts > 0;
@@ -130,6 +132,7 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
     if (file) await sendCookies(await file.text());
   }
   watchProvider(props.id);
+  if (!proxySettings()) loadProxy().catch(() => {});
   onCleanup(onLoginFailed((provider, message) => {
     if (provider !== props.id) return;
     setSigningIn(false);
@@ -246,6 +249,11 @@ function ProviderPage(props: { id: string; onBack: () => void }) {
           onRemove={() => void request("providerRemove", { provider: props.id, email: account.email, id: account.id }).catch(showFailure)} />}
       </For>
     </Section>
+    <Show when={profilesMode()}>
+      <Section title={tr().settings.proxy.choice}>
+        <TextRow text={text().proxy}><ProxyChoice scope={props.id} label={text().proxy.title} /></TextRow>
+      </Section>
+    </Show>
     <Show when={["chatgpt-account", "antigravity", "aistudio", "claudeaccchat"].includes(props.id)}>
       <Section title={text().options}>
         <OptionRow text={text().preferFree} load={() => request("providerPreferFree", { provider: props.id })}
@@ -274,7 +282,8 @@ function AccountRow(props: {
   const [message, setMessage] = createSignal<HTMLElement | null>(null);
   const [removing, setRemoving] = createSignal(false);
   const [showQr, setShowQr] = createSignal(false);
-  const status = () => props.account.status;
+  const [details, setDetails] = createSignal(false);
+  const status = () => shownStatus(props.account.status);
   const verifying = () => status().state === "verification";
   createEffect(() => {
     if (!props.fresh || ["unchecked", "checking"].includes(status().state)) return;
@@ -285,7 +294,7 @@ function AccountRow(props: {
   const credits = (value: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 5 }).format(value);
   return <Row class={`account-row ${props.account.enabled ? "" : "disabled"}`} title={<span class="account-name">
     <span class="account-index">{props.number}.</span>
-    <span class="truncate" title={props.account.email}>{props.account.email || "…"}</span>
+    <button type="button" class="account-open truncate" title={text().details} onClick={() => setDetails(true)}>{props.account.email || "…"}</button>
     <Show when={props.account.maxCredits !== undefined}><span class="tag">Max: {credits(props.account.maxCredits!)}</span></Show>
     <Show when={tier()}><span class="tag">{tier()}</span></Show>
     <Toggle label={tr().settings.providers.enabled(props.account.email)} on={props.account.enabled} onChange={props.onToggle} />
@@ -303,7 +312,53 @@ function AccountRow(props: {
     </Show>
     <Show when={removing()}><ConfirmDialog title={text().removeAccountTitle} description={text().removeAccountDescription(props.account.email, props.provider)}
       action={text().removeAccount} onConfirm={props.onRemove} onClose={() => setRemoving(false)} /></Show>
+    <Show when={details()}>
+      <AccountDialog account={props.account} provider={props.provider} providerId={props.providerId} tier={tier()}
+        onQr={() => setShowQr(true)} onRemove={() => setRemoving(true)} onClose={() => setDetails(false)} />
+    </Show>
   </Row>;
+}
+
+/** Everything known about one account: status, plan, quotas and its own proxy. */
+function AccountDialog(props: {
+  account: Account; provider: string; providerId: string; tier: string | null
+  onQr: () => void; onRemove: () => void; onClose: () => void
+}) {
+  const text = () => tr().settings.providers.page;
+  const status = () => shownStatus(props.account.status);
+  const message = () => "message" in status() ? (status() as { message: string }).message : "";
+  const [refreshing, setRefreshing] = createSignal(false);
+  async function refreshQuota() {
+    setRefreshing(true);
+    await request("providerRefreshQuota", { provider: props.providerId, id: props.account.key }).catch(showFailure);
+    setRefreshing(false);
+  }
+  const line = (label: string, value: JSX.Element) => <div class="account-detail"><span>{label}</span><span>{value}</span></div>;
+  return <Dialog title={props.account.email || props.provider} class="account-dialog" onClose={props.onClose}
+    titleExtra={<Show when={props.account.email}><CopyButton text={() => props.account.email} label={text().copyEmail} /></Show>} onCloseButton={props.onClose}>
+    <div class="account-details">
+      {line(props.provider, <span class={`account-status ${status().state}`}>{text().status[status().state]}</span>)}
+      <Show when={props.tier}>{line(text().tier, props.tier)}</Show>
+      <Show when={props.account.maxCredits !== undefined}>
+        {line(text().creditLimit, new Intl.NumberFormat(undefined, { maximumFractionDigits: 5 }).format(props.account.maxCredits!))}
+      </Show>
+      <Show when={message()}><div class="account-message"><StatusMessage text={message()} /></div></Show>
+      <Show when={status().state === "verification"}><Button label={text().verification.title} onClick={() => { props.onQr(); props.onClose(); }} /></Show>
+      <Show when={props.account.usage?.length}>
+        <div class="account-usage"><For each={props.account.usage}>{bar => <UsageLine bar={bar} />}</For></div>
+      </Show>
+      <Show when={props.providerId === "chatgpt-account" && props.account.enabled}>
+        {line(text().quota, <Button label={refreshing() ? text().checking : text().refreshQuota} disabled={refreshing()} onClick={() => void refreshQuota()} />)}
+      </Show>
+      <Show when={profilesMode() && props.account.key}>
+        {line(tr().settings.proxy.choice, <ProxyChoice scope={`${props.providerId}/${props.account.key}`} label={tr().settings.proxy.choice} />)}
+      </Show>
+    </div>
+    <div class="confirm-actions">
+      <button type="button" class="press confirm-button" data-variant="danger" onClick={() => { props.onRemove(); props.onClose(); }}>{text().removeAccount}</button>
+      <Press label={text().done} class="confirm-button" onClick={props.onClose}>{text().done}</Press>
+    </div>
+  </Dialog>;
 }
 
 /** The QR the site asks to scan with a phone; the server sends a new one whenever the page refreshes it. */

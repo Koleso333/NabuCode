@@ -86,6 +86,9 @@ impl Sessions {
 
     /// Claims entries for delivery. The document retains them until their history write succeeds.
     pub(super) fn take_queue(&self, state: &mut State, session: &str) -> Vec<Prompt> {
+        if state.traffic_off {
+            return Vec::new();
+        }
         let queue = state.queue.remove(session).unwrap_or_default();
         let ahead = state.interrupting.remove(session);
         let (queued, waiting): (Vec<_>, Vec<_>) = match ahead.filter(|id| queue.iter().any(|prompt| &prompt.message_id == id)) {

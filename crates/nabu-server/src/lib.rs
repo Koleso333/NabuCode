@@ -7,6 +7,7 @@ mod files;
 #[cfg(test)]
 mod gemini_tests;
 mod projects;
+mod proxy;
 mod prompt;
 mod sessions;
 mod skills;
@@ -25,6 +26,7 @@ use tokio::sync::broadcast;
 pub struct Server {
     events: broadcast::Sender<Event>,
     router: Router,
+    proxies: Arc<proxy::Proxies>,
     sessions: Arc<sessions::Sessions>,
     projects: Arc<projects::Projects>,
     file_watchers: files::FileWatchers,
@@ -33,8 +35,10 @@ pub struct Server {
 
 impl Server {
     pub fn new(data_dir: &Path) -> Self {
-        Self::init(data_dir, |events| {
-            Router::with_events(data_dir, Some(sessions::test_model::provider().convert()), move |event| {
+        let proxies = proxy::Proxies::load();
+        let routes = proxies.clone();
+        Self::init(data_dir, proxies, |events| {
+            Router::with_network(data_dir, Some(sessions::test_model::provider().convert()), Arc::new(move |provider, key| routes.resolve(provider, key)), move |event| {
                 let _ = events.send(event.convert());
             })
         })
@@ -46,23 +50,27 @@ impl Server {
         net: Arc<nabu_route::testing::HyperTransport>,
         transport: Arc<dyn nabu_route::testing::Transport>,
     ) -> Self {
-        Self::init(data_dir, |events| {
+        Self::init(data_dir, proxy::Proxies::load(), |events| {
             Router::with_transport(data_dir, net, transport, Some(sessions::test_model::provider().convert()), move |event| {
                 let _ = events.send(event.convert());
             })
         })
     }
 
-    fn init(data_dir: &Path, build: impl FnOnce(broadcast::Sender<Event>) -> Router) -> Self {
+    fn init(data_dir: &Path, proxies: Arc<proxy::Proxies>, build: impl FnOnce(broadcast::Sender<Event>) -> Router) -> Self {
         let (events, _) = broadcast::channel(256);
         tools::browser_panel::send_events_to(events.clone());
         let router = build(events.clone());
         let sessions = sessions::Sessions::load(data_dir, router.models.clone(), events.clone());
+        sessions.set_traffic_off(proxies.blocked());
+        if proxies.blocked() {
+            router.pause();
+        }
         let projects = projects::Projects::load(data_dir, events.clone());
         tools::browser::set_home(data_dir);
         let terminals = terminal::Terminals::new(events.clone());
         let file_watchers = files::FileWatchers::new(events.clone());
-        Self { events, router, sessions, projects, file_watchers, terminals }
+        Self { events, router, proxies, sessions, projects, file_watchers, terminals }
     }
 
     pub async fn start(&self) {
@@ -97,6 +105,26 @@ impl Server {
             Request::SetProviderEnabled { provider, enabled } => complete(route.set_enabled(&provider, enabled)),
             Request::ProviderAccounts { provider } => self.accounts(&provider),
             Request::ProviderUsage { provider } => Ok(Reply::Usage(route.usage(&provider).map_err(failed)?.convert())),
+            Request::ProviderRefreshQuota { provider, id } => {
+                if provider != "chatgpt-account" {
+                    return Err(failed(format!("{provider} has no quota refresh")));
+                }
+                route.refresh_chatgpt_quota(id.as_deref()).await.map_err(failed)?;
+                done
+            }
+            Request::ProxySettings => Ok(Reply::ProxySettings(self.proxies.settings())),
+            Request::ProxySetMode { mode, host, port } => self.proxy_reply(move |proxies| proxies.set_mode(mode, host, port)).await,
+            Request::ProxySaveProfile(input) => self.proxy_reply(move |proxies| proxies.save_profile(input)).await,
+            Request::ProxyDeleteProfile { id } => self.proxy_reply(move |proxies| proxies.delete_profile(&id)).await,
+            Request::ProxyAssign { scope, id } => self.proxy_reply(move |proxies| proxies.assign(scope, id)).await,
+            Request::ProxyTest { id } => Ok(Reply::ProxyTest(self.proxies.test(&id).await.map_err(failed)?)),
+            Request::ProxySetBlocked { blocked } => {
+                let recheck = self.proxies.recheck_due();
+                let reply = self.proxy_reply(move |proxies| proxies.set_blocked(blocked)).await?;
+                self.sessions.set_traffic_off(blocked);
+                if blocked { route.pause() } else { route.resume(recheck) }
+                Ok(reply)
+            }
             Request::ProviderLogin { provider, language, timezone } => self.login(&provider, language, timezone).await,
             Request::ProviderLoginFinish { provider, code } => complete(route.finish_login(&provider, &code).await),
             Request::ProviderAddKeys { provider, keys } => complete(route.add_keys(&provider, keys)),
@@ -245,6 +273,7 @@ impl Server {
                 .page(&session_id, before.as_deref(), limit)
                 .map(Reply::Page)
                 .map_err(failed),
+            Request::SessionPrompt(_) | Request::SessionInterrupt { .. } if self.proxies.blocked() => Err(failed(proxy::BLOCKED.into())),
             Request::SessionPrompt(prompt) => self
                 .sessions
                 .send(prompt)
@@ -399,7 +428,13 @@ impl Server {
 
     // Checks report progress through events, so the request returns at once.
     fn accounts(&self, provider: &str) -> Result<Reply, ProtocolError> {
-        Ok(Reply::Accounts(self.router.accounts(provider).map_err(failed)?.convert()))
+        Ok(Reply::Accounts(self.router.account_details(provider).map_err(failed)?.convert()))
+    }
+
+    /// Saving writes proxy.json and may start gateways, so it runs off the async threads.
+    async fn proxy_reply(&self, change: impl FnOnce(&proxy::Proxies) -> Result<nabu_protocol::ProxySettings, String> + Send + 'static) -> Result<Reply, ProtocolError> {
+        let proxies = self.proxies.clone();
+        blocking(move || change(&proxies)).await.map(Reply::ProxySettings)
     }
 
     async fn login(&self, provider: &str, language: Option<String>, timezone: Option<String>) -> Result<Reply, ProtocolError> {

@@ -22,8 +22,9 @@ const defaults = {
   effortPicker: "list" as EffortPickerKind,
   markStyle: "classic" as MarkStyle,
   chat: { responseStages: true, reasoning: true, expandCommands: false, diffSummary: false, expandEdits: false, progressBar: true },
-  notifications: { agent: true, permissions: true, errors: false },
-  sounds: { agent: "Staplebops 01", permissions: "Staplebops 02", errors: "Nope 03" },
+  notifications: { agent: true, questions: true, errors: false },
+  soundsOn: true,
+  sounds: { agent: "Staplebops 01", questions: "Staplebops 02", errors: "Nope 03" },
   compaction: { auto: true, threshold: 75, custom: false, model: "", effort: "" },
   // Where the agent takes skills from; the earlier source wins a name
   skills: { nabucode: { project: true, global: true }, claude: { project: true, global: true, synced: false }, codex: { project: false, global: false } },

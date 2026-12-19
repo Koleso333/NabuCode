@@ -3,7 +3,9 @@ use std::net::{IpAddr, TcpListener};
 use std::time::Duration;
 
 use base64::Engine;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::watch;
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use url::Url;
 
@@ -14,35 +16,88 @@ fn credential(value: &str) -> io::Result<String> {
         .map_err(io::Error::other)
 }
 
-pub(crate) fn start(upstream: Option<String>) -> io::Result<String> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let address = listener.local_addr()?;
-    listener.set_nonblocking(true)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    std::thread::Builder::new()
-        .name("nabu-proxy".into())
-        .spawn(move || {
-            runtime.block_on(async move {
-                let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
-                    return;
-                };
-                let upstream = upstream.and_then(|value| Url::parse(&value).ok());
-                loop {
-                    let Ok((stream, _)) = listener.accept().await else {
-                        break;
-                    };
-                    let upstream = upstream.clone();
-                    tokio::spawn(async move { serve(stream, upstream.as_ref()).await });
-                }
-            });
-        })?;
-    Ok(format!("http://{address}"))
+/// Where a gateway sends external connections. `Missing` refuses them: no proxy was set or found; `Blocked`: the user turned traffic off.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Upstream {
+    Proxy(Url),
+    Direct,
+    Missing,
+    Blocked,
 }
 
-async fn head(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
+impl Upstream {
+    pub fn parse(url: Option<&str>) -> Self {
+        url.and_then(|value| Url::parse(value).ok()).map_or(Self::Missing, Self::Proxy)
+    }
+}
+
+/// A local HTTP proxy on 127.0.0.1; the upstream can change while it runs.
+pub struct Gateway {
+    pub address: String,
+    upstream: watch::Sender<Upstream>,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Gateway {
+    pub fn start(upstream: Upstream) -> io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        listener.set_nonblocking(true)?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("nabu-proxy")
+            .enable_all()
+            .build()?;
+        let upstream = watch::Sender::new(upstream);
+        let shared = upstream.clone();
+        runtime.spawn(async move {
+            let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
+                return;
+            };
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut changes = shared.subscribe();
+                let upstream = changes.borrow_and_update().clone();
+                // Turning traffic off cuts the open tunnels too, so kept-alive connections can't go on
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = serve_via(stream, &upstream) => {}
+                        _ = blocked_later(&mut changes) => {}
+                    }
+                });
+            }
+        });
+        Ok(Self { address: format!("http://{address}"), upstream, runtime: Some(runtime) })
+    }
+
+    /// Open connections keep their route, unless traffic is turned off; new ones take this one.
+    pub fn set(&self, upstream: Upstream) {
+        self.upstream.send_replace(upstream);
+    }
+
+    pub fn upstream(&self) -> Upstream {
+        self.upstream.borrow().clone()
+    }
+}
+
+impl Drop for Gateway {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// Waits for traffic to be turned off after the connection came; already off, the connection is refused with the reason instead.
+async fn blocked_later(changes: &mut watch::Receiver<Upstream>) {
+    while changes.changed().await.is_ok() {
+        if *changes.borrow() == Upstream::Blocked {
+            return;
+        }
+    }
+    std::future::pending().await
+}
+
+async fn head(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut byte = [0];
     while !bytes.ends_with(b"\r\n\r\n") {
@@ -55,7 +110,11 @@ async fn head(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub async fn serve(mut client: TcpStream, upstream: Option<&Url>) {
+pub async fn serve(client: TcpStream, upstream: Option<&Url>) {
+    serve_via(client, &upstream.cloned().map_or(Upstream::Missing, Upstream::Proxy)).await
+}
+
+async fn serve_via(mut client: TcpStream, upstream: &Upstream) {
     let connected =
         tokio::time::timeout(Duration::from_secs(20), prepare(&mut client, upstream)).await;
     let mut remote = match connected {
@@ -77,7 +136,7 @@ pub async fn serve(mut client: TcpStream, upstream: Option<&Url>) {
     let _ = tokio::io::copy_bidirectional(&mut client, &mut remote).await;
 }
 
-async fn prepare(client: &mut TcpStream, upstream: Option<&Url>) -> io::Result<TcpStream> {
+async fn prepare(client: &mut TcpStream, upstream: &Upstream) -> io::Result<Box<dyn Stream>> {
     let raw = head(client).await?;
     let header = std::str::from_utf8(&raw).map_err(io::Error::other)?;
     let line = header
@@ -148,17 +207,22 @@ async fn prepare(client: &mut TcpStream, upstream: Option<&Url>) -> io::Result<T
     Ok(remote)
 }
 
-async fn connect(host: &str, port: u16, upstream: Option<&Url>) -> io::Result<TcpStream> {
-    if host.eq_ignore_ascii_case("localhost")
-        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-    {
-        return TcpStream::connect((host, port)).await;
-    }
-    let proxy = upstream.ok_or_else(|| {
-        io::Error::other(
-            "no proxy is configured or detected; direct external connections are disabled",
-        )
-    })?;
+pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+
+async fn connect(host: &str, port: u16, upstream: &Upstream) -> io::Result<Box<dyn Stream>> {
+    let local = host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    let proxy = match upstream {
+        _ if local => return Ok(Box::new(TcpStream::connect((host, port)).await?)),
+        Upstream::Direct => return Ok(Box::new(TcpStream::connect((host, port)).await?)),
+        Upstream::Missing => {
+            return Err(io::Error::other(
+                "no proxy is configured or detected; direct external connections are disabled",
+            ));
+        }
+        Upstream::Blocked => return Err(io::Error::other("all traffic is turned off in NabuCode")),
+        Upstream::Proxy(proxy) => proxy,
+    };
     let proxy_host = proxy
         .host_str()
         .ok_or_else(|| io::Error::other("missing proxy host"))?
@@ -166,10 +230,16 @@ async fn connect(host: &str, port: u16, upstream: Option<&Url>) -> io::Result<Tc
     let proxy_port = proxy
         .port_or_known_default()
         .ok_or_else(|| io::Error::other("missing proxy port"))?;
-    let mut stream = TcpStream::connect((proxy_host, proxy_port)).await?;
-    stream.set_nodelay(true)?;
+    let socket = TcpStream::connect((proxy_host, proxy_port)).await?;
+    socket.set_nodelay(true)?;
+    let mut stream: Box<dyn Stream> = if proxy.scheme() == "https" {
+        let tls = tokio_native_tls::native_tls::TlsConnector::new().map_err(io::Error::other)?;
+        Box::new(tokio_native_tls::TlsConnector::from(tls).connect(proxy_host, socket).await.map_err(io::Error::other)?)
+    } else {
+        Box::new(socket)
+    };
     match proxy.scheme() {
-        "http" => {
+        "http" | "https" => {
             let target = if host.contains(':') {
                 format!("[{host}]:{port}")
             } else {
@@ -252,8 +322,10 @@ mod tests {
     use tokio::net::TcpListener;
 
     async fn client(upstream: Option<String>, request: &[u8]) -> TcpStream {
-        let gateway = start(upstream).unwrap();
-        let mut client = TcpStream::connect(gateway.trim_start_matches("http://"))
+        let gateway = Gateway::start(Upstream::parse(upstream.as_deref())).unwrap();
+        let address = gateway.address.clone();
+        std::mem::forget(gateway);
+        let mut client = TcpStream::connect(address.trim_start_matches("http://"))
             .await
             .unwrap();
         client.write_all(request).await.unwrap();
@@ -280,6 +352,33 @@ mod tests {
             assert!(reply.starts_with("HTTP/1.1 502"));
             assert!(reply.contains("direct external connections are disabled"));
         }
+    }
+
+    #[tokio::test]
+    async fn blocked_gateway_refuses_even_with_a_route() {
+        let gateway = Gateway::start(Upstream::Direct).unwrap();
+        gateway.set(Upstream::Blocked);
+        let mut client = TcpStream::connect(gateway.address.trim_start_matches("http://")).await.unwrap();
+        client.write_all(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n").await.unwrap();
+        let reply = response(client).await;
+        assert!(reply.starts_with("HTTP/1.1 502"));
+        assert!(reply.contains("traffic is turned off"));
+    }
+
+    #[tokio::test]
+    async fn turning_traffic_off_cuts_open_tunnels() {
+        let remote = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = remote.local_addr().unwrap();
+        let held = tokio::spawn(async move { remote.accept().await.unwrap().0 });
+        let gateway = Gateway::start(Upstream::Direct).unwrap();
+        let mut client = TcpStream::connect(gateway.address.trim_start_matches("http://")).await.unwrap();
+        client.write_all(format!("CONNECT {target} HTTP/1.1\r\n\r\n").as_bytes()).await.unwrap();
+        let _server_side = held.await.unwrap();
+        let mut reply = [0; 12];
+        client.read_exact(&mut reply).await.unwrap();
+        gateway.set(Upstream::Blocked);
+        let mut rest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(3), client.read_to_end(&mut rest)).await.unwrap().unwrap();
     }
 
     #[tokio::test]

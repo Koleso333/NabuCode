@@ -120,6 +120,8 @@ impl Convert<ui::Account> for route::Account {
         ui::Account {
             email: self.email,
             id: self.id,
+            key: None,
+            usage: Vec::new(),
             max_credits: self.max_credits,
             tier: self.tier,
             status: self.status.convert(),
@@ -148,6 +150,12 @@ impl Convert<ui::UsageUnit> for route::UsageUnit {
             Self::Credits => ui::UsageUnit::Credits,
             Self::Usd => ui::UsageUnit::Usd,
         }
+    }
+}
+
+impl Convert<ui::Account> for route::AccountDetails {
+    fn convert(self) -> ui::Account {
+        ui::Account { key: Some(self.key), usage: self.usage.convert(), ..self.account.convert() }
     }
 }
 

@@ -10,6 +10,7 @@ import { providerIcon } from "./catalog";
 import { request } from "./server";
 import { showFailure } from "./errors";
 import { tokenCount } from "./usage";
+import { shownStatus } from "./proxy";
 
 /** The id the providers page opens for a provider not saved yet. */
 export const newCustomProvider = "new:custom";
@@ -258,7 +259,7 @@ export function CustomProviderPage(props: { id: string; onBack: () => void }) {
           onClick={() => void request("checkCustomKeys", { id: props.id }).catch(showFailure)} />
       </span></h3>}>
         <For each={form.keys} fallback={<div class="settings-row empty-row">{text().key.description}</div>}>{(key, index) => <Row class="custom-key" title={key.hint}>
-          <Show when={key.status && key.status.state !== "unchecked" && key.status}>{status => <span class={`account-status ${status().state}`}
+          <Show when={key.status && key.status.state !== "unchecked" && shownStatus(key.status)}>{status => <span class={`account-status ${status().state}`}
             title={"message" in status() ? (status() as { message: string }).message : undefined}>{tr().settings.providers.page.status[status().state]}</span>}</Show>
           <IconButton name="trash" label={text().model.remove} size={15} width={26} onClick={() => setForm("keys", keys => keys.filter((_, other) => other !== index()))} />
         </Row>}</For>

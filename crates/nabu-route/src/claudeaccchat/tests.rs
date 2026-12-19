@@ -373,6 +373,68 @@ fn free_context_limit_moves_big_chats_to_paid_accounts() {
 }
 
 #[test]
+fn batch_cookie_lines_are_imported() {
+    let raw = "# extracted\r\n\
+        \n\
+        sessionKey=sk-ant-one\r\n\
+        sk-ant-two\n\
+        Cookie: sessionKey=sk-ant-three; lastActiveOrg=org-3;\n";
+    let batch = cookies::import_many(raw).unwrap();
+    assert_eq!(batch.len(), 3);
+    assert_eq!(cookies::header(&batch[0], "/"), "sessionKey=sk-ant-one");
+    assert_eq!(cookies::header(&batch[1], "/"), "sessionKey=sk-ant-two");
+    assert_eq!(
+        cookies::header(&batch[2], "/"),
+        "sessionKey=sk-ant-three; lastActiveOrg=org-3"
+    );
+    assert!(cookies::import_many("sessionKey=x\r\nInjected: x").is_err());
+    assert!(cookies::import_many("# only comments\n\n").is_err());
+    let netscape = "# Netscape HTTP Cookie File\n.claude.ai\tTRUE\t/\tTRUE\t9999999999\tsessionKey\tk\n";
+    assert_eq!(cookies::import_many(netscape).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn batch_import_keeps_valid_accounts_when_one_fails() {
+    struct MultiMock;
+    impl Transport for MultiMock {
+        fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            boxed(async move {
+                let cookie = request
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or_default();
+                let (status, body) = if cookie.contains("bad") {
+                    (403, json!({"error":"unauthorized"}).to_string())
+                } else {
+                    let email = if cookie.contains("first") { "one@example.com" } else { "two@example.com" };
+                    let account = json!({"email_address":email,"memberships":[{"organization":{"uuid":"11111111-1111-4111-8111-111111111111","claude_ai_bootstrap_models_config":[{"model":"claude-test","name":"Test","hard_limit":200000}]}}]});
+                    (
+                        200,
+                        json!({"account":account,"model_selector_config":[{"id":"chat","models":[{"id":"claude-test","capabilities":{"mm_images":true},"thinking":{"effort_options":[{"id":"low"},{"id":"high"}]}}]}]}).to_string(),
+                    )
+                };
+                Ok(HttpResponse {
+                    status,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body: Box::pin(stream::once(async move { Ok(body.into()) })),
+                })
+            })
+        }
+    }
+    let root = std::env::temp_dir().join(format!("nabu-chat-batch-{}", crate::accounts_file::new_key()));
+    let (events, _) = broadcast::channel(16);
+    let accounts = Accounts::load(&root, Arc::new(MultiMock), events);
+    accounts.import("sessionKey=bad\nsessionKey=first\nsessionKey=second\n").await.unwrap();
+    let mut emails: Vec<_> = accounts.list().into_iter().map(|a| a.email).collect();
+    emails.sort();
+    assert_eq!(emails, ["one@example.com", "two@example.com"]);
+    assert!(accounts.import("sessionKey=bad\nsessionKey=bad2").await.is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn account_tier_comes_from_organization_capabilities() {
     let tier = |caps: serde_json::Value| tier_of(&json!({"organization":{"capabilities":caps}}));
     assert_eq!(tier(json!(["chat"])), Some("free"));

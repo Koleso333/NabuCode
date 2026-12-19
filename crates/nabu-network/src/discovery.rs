@@ -97,10 +97,6 @@ fn is_client(name: &str) -> bool {
 }
 
 pub(crate) fn resolve() -> Option<String> {
-    let config = crate::config::load();
-    if config.manual {
-        return config.url();
-    }
     let explicit = [
         "NABUCODE_UPSTREAM_PROXY",
         "HTTPS_PROXY",

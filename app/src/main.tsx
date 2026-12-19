@@ -19,6 +19,7 @@ import { chosenEffort, chosenFast, chosenModel, contextOf, effortFor, keyOf, mod
 import { EffortPicker, effortName } from "./effort-picker";
 import { closeOnOutside, ConfirmDialog, ContextMenu, createPicker, Glyph, IconButton, MenuItem, Press, SidebarRow, Ring } from "./controls";
 import { shortcutAction, type ShortcutAction, SettingsNav, SettingsPanel, type SettingsTab } from "./settings";
+import { proxySettings, trafficOff } from "./proxy";
 import { chats, ensureChat, type Attachment } from "./chat/model";
 import { AttachmentTray, DropOverlay, pickFiles, readAttachment, restoreAttachment, readPasted, releaseAttachment, watchFileDrops } from "./attachments";
 import { play } from "./chat/engine";
@@ -34,6 +35,7 @@ import { QuestionDock } from "./chat/question";
 import { LostReply, connectDirectly, onConnected, request, startConnection } from "./server";
 import { ServerBanner } from "./server-banner";
 import { startUpdates, UpdateDialogs } from "./updates";
+import { startAlerts } from "./alerts";
 import { error, setError, showFailure } from "./errors";
 import { TerminalPanel } from "./terminal-panel";
 import { panelMode, PanelHeader, PanelOffline, panelOffline, panelSession, startPanel } from "./panel";
@@ -503,6 +505,8 @@ function App() {
     // The server queues what is sent while the chat answers; the demo has no queue
     if (!composerVisible() || !canSend() || (demoMode && chatBusy())) return;
     if (!commandsWork() && marksOf(pieces).some(mark => mark.kind === "command")) return void setCommandRefused(true);
+    // Refused before a new chat opens, so nothing is left empty and the text stays in the composer
+    if (!demoMode && trafficOff()) return void showFailure(new Error(tr().window.trafficOffError));
     // Taken before a new session opens: opening one releases the files left in the composer
     if (!demoMode) return sendRemote(pieces, files);
     setAttachments([]);
@@ -881,6 +885,7 @@ function App() {
     if (direct) connectDirectly(direct);
     else if (panelMode) startPanel();
     if ((appWindow || demoMode) && !panelMode) void startUpdates().catch(() => {});
+    if (!demoMode && !panelMode) startAlerts(id => { const target = listedSessions().find(item => item.id === id); if (target) openSession(target); });
     if (appWindow) {
       void startConnection();
       projectReady = demoMode ? invoke<string>("project_root").then(root => {
@@ -970,6 +975,7 @@ function App() {
       <div class="title-left">
         <IconButton name={sidebarOpen() ? "sidebar-open" : "sidebar"} label={tr().window.sidebar} size={16} selected={sidebarOpen()} onClick={() => setSidebarOpen(!sidebarOpen())} />
         <IconButton name="new-session" label={tr().window.newChat} class="title-new-chat" size={16} selected={!session()} onClick={newSession} />
+        <Show when={proxySettings()?.blocked}><span class="traffic-off">{tr().window.trafficOff}</span></Show>
       </div>
       <div class="title-session truncate" classList={{ active: !!session() }}>{viewTitle() || tr().window.newChat}</div>
       <Show when={!settingsOpen()}>

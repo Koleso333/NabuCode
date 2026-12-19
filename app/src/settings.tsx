@@ -10,7 +10,7 @@ import { effortFor, keyOf } from "./composer-model";
 import { demoMode } from "./chat/actions";
 import { preferences, setPreference, type MarkStyle, type Preferences, type SearchEngine } from "./preferences";
 import { catalog, catalogFailed, fontChoices, isDownloading, loadCatalog, previewFont, previewStack, type FontKind } from "./fonts";
-import { createPicker, closeOnOutside, ConfirmDialog, fitScroll, Glyph, Press, Ring, SearchField, SidebarRow } from "./controls";
+import { createPicker, closeOnOutside, ConfirmDialog, fitScroll, Glyph, IconButton, Press, Ring, SearchField, SidebarRow } from "./controls";
 import { searchEngines } from "./browsers";
 import { onConnected, request } from "./server";
 import type { ChromeExtension } from "@nabu/protocol";
@@ -18,12 +18,14 @@ import { showFailure } from "./errors";
 import { Button, Empty, FilterField, Page, Row, Section, TextBox, TextRow, ToggleRow } from "./settings-parts";
 import { ModelsPage, ProvidersPage } from "./settings-providers";
 import { SkillsPage } from "./settings-skills";
+import { ProxyPage } from "./settings-proxy";
 import { shells } from "./terminals";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { describeEditor, findEditors, revealInExplorer, type Editor } from "./files";
 import { copyText } from "./chat/copy";
 import { channelName, checkUpdates, foundUpdate, installUpdate, releaseName, setUpdateChannel, updateChannel, updateChannels, updatesSupported, type UpdateChannel } from "./updates";
+import { playSound } from "./alerts";
 
 export type SettingsTab = "general" | "personalization" | "shortcuts" | "compaction" | "skills" | "browser" | "providers" | "models" | "proxy";
 
@@ -304,8 +306,9 @@ function PersonalizationPage() {
   const text = () => tr().settings.personalization;
   const soundName = (sound: string) => sound === "none" ? text().noSound : sound;
   const soundRow = (event: AlertEvent) =>
-    <TextRow text={text().events[event]}><Choice label={text().sound(text().events[event].title)} options={sounds} value={preferences.sounds[event]} name={soundName}
-      onChange={sound => setPreference("sounds", event, sound)} /></TextRow>;
+    <TextRow text={text().events[event]}><IconButton name="play" label={text().play} class="sound-play" width={32} size={18} onClick={() => playSound(preferences.sounds[event])} />
+      <Choice label={text().sound(text().events[event].title)} options={sounds} value={preferences.sounds[event]} name={soundName}
+      onChange={sound => { setPreference("sounds", event, sound); playSound(sound); }} /></TextRow>;
   const fontRow = (font: FontKind) => <TextRow text={text()[`${font}Font`]}><FontPicker kind={font} label={text()[`${font}Font`].title} /></TextRow>;
   const chatRow = (option: ChatOption) =>
     <ToggleRow text={text()[option]} on={preferences.chat[option]} onChange={on => setPreference("chat", option, on)} />;
@@ -339,12 +342,13 @@ function PersonalizationPage() {
     </Section>
     <Section title={text().notifications}>
       {notifyRow("agent")}
-      {notifyRow("permissions")}
+      {notifyRow("questions")}
       {notifyRow("errors")}
     </Section>
     <Section title={text().sounds}>
+      <ToggleRow text={text().soundsOn} on={preferences.soundsOn} onChange={on => setPreference("soundsOn", on)} />
       {soundRow("agent")}
-      {soundRow("permissions")}
+      {soundRow("questions")}
       {soundRow("errors")}
     </Section>
   </Page>;
@@ -533,47 +537,6 @@ function ChromeExtensionSection() {
       </Show>
     </Section>
   </Show>;
-}
-
-type ProxyConfig = { manual: boolean; host: string; port: number };
-type ProxyMode = "auto" | "manual";
-
-function ProxyPage() {
-  const text = () => tr().settings.proxy;
-  const [config, setConfig] = createSignal<ProxyConfig>({ manual: false, host: "", port: 0 });
-  const [loaded, setLoaded] = createSignal(demoMode);
-  const [failed, setFailed] = createSignal(false);
-  async function loadProxy() {
-    setFailed(false);
-    try {
-      setConfig(await invoke<ProxyConfig>("proxy_config"));
-      setLoaded(true);
-    } catch (error) {
-      setFailed(true);
-      showFailure(error);
-    }
-  }
-  if (!demoMode) onMount(loadProxy);
-  const save = (next: ProxyConfig) => {
-    setConfig(next);
-    void invoke("proxy_save", { config: next }).catch(showFailure);
-  };
-  return <Page title={tr().settings.tabs.proxy}>
-    <Show when={loaded()} fallback={<div role="status">{failed() ? <Button label={tr().server.retry} onClick={loadProxy} /> : tr().common.loading}</div>}>
-    <Section note={text().note}>
-      <TextRow text={text().mode}>
-        <Choice<ProxyMode> label={text().mode.title} options={["auto", "manual"]} value={config().manual ? "manual" : "auto"}
-          name={id => text().modes[id]} onChange={id => save({ ...config(), manual: id === "manual" })} />
-      </TextRow>
-      <Show when={config().manual}>
-        <Row title={text().host}><TextBox label={text().host} placeholder="127.0.0.1" value={config().host} width={200}
-          onChange={value => save({ ...config(), host: value.trim() })} /></Row>
-        <Row title={text().port}><TextBox label={text().port} type="number" placeholder="16400" value={config().port ? String(config().port) : ""} width={100}
-          onChange={value => save({ ...config(), port: Math.min(65535, Math.max(0, Math.round(Number(value) || 0))) })} /></Row>
-      </Show>
-    </Section>
-    </Show>
-  </Page>;
 }
 
 function CompactionPage() {

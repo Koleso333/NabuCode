@@ -1,23 +1,46 @@
 mod config;
 mod discovery;
 mod relay;
-pub use relay::serve as serve_proxy;
+pub use relay::{Gateway, Upstream, serve as serve_proxy};
 
-pub use config::{Config, load as load_config, save as save_config};
+pub use config::{Config, MAIN, Mode, Profile, load as load_config, save as save_config};
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
-static UPSTREAM: LazyLock<Option<String>> = LazyLock::new(discovery::resolve);
-static GATEWAY: LazyLock<String> = LazyLock::new(|| {
-    relay::start(UPSTREAM.clone()).expect("could not start the NabuCode proxy gateway")
+static AUTO: LazyLock<Option<String>> = LazyLock::new(discovery::resolve);
+static GATEWAY: LazyLock<Gateway> = LazyLock::new(|| {
+    Gateway::start(config::load().upstream()).expect("could not start the NabuCode proxy gateway")
 });
 
+static UPDATES: OnceLock<Gateway> = OnceLock::new();
+
+/// The local proxy every part of the app goes through.
 pub fn proxy_url() -> &'static str {
-    &GATEWAY
+    &GATEWAY.address
 }
 
+/// The proxy of NabuCode's own updates: it keeps working while traffic is turned off.
+pub fn updates_proxy_url() -> &'static str {
+    &UPDATES.get_or_init(|| Gateway::start(config::load().open_upstream()).expect("could not start the NabuCode updates gateway")).address
+}
+
+/// The proxy found by the automatic mode; the server gets it from the app to skip the search.
 pub fn upstream() -> Option<&'static str> {
-    UPSTREAM.as_deref()
+    (config::load().mode() != Mode::Manual).then(|| AUTO.as_deref()).flatten()
+}
+
+/// What the automatic mode found; `Missing` when nothing.
+pub fn auto() -> Upstream {
+    Upstream::parse(AUTO.as_deref())
+}
+
+/// Takes a changed proxy.json; open connections keep their route.
+pub fn reload() {
+    let config = config::load();
+    GATEWAY.set(config.upstream());
+    if let Some(updates) = UPDATES.get() {
+        updates.set(config.open_upstream());
+    }
 }
 
 pub fn proxy_env() -> Vec<(&'static str, &'static str)> {

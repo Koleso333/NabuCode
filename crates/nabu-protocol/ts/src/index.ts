@@ -64,7 +64,20 @@ export type Quota = { family: string; remaining: number; reset: string | null }
 export type Credits = { remaining: number; total: number; reset?: string }
 export type CoArenaQuota = { totalUsd: number; usedUsd: number; remainingUsd: number; reset: string | null; partial: boolean }
 
-export type Account = { email: string; id?: string; maxCredits?: number; tier: string | null; status: AccountStatus; enabled: boolean }
+/** `key`: stable local id, never a credential; proxy assignments use it. */
+export type Account = { email: string; id?: string; key?: string; usage?: UsageBar[]; maxCredits?: number; tier: string | null; status: AccountStatus; enabled: boolean }
+
+export type ProxyMode = "auto" | "manual" | "profiles"
+/**
+ * The password never leaves the server; `hasPassword` says one is saved. The profile "main" can't be deleted;
+ * `direct`: it has no proxy yet, and once one is set it never goes direct again.
+ */
+export type ProxyProfile = { id: string; name: string; protocol: "http" | "https" | "socks5"; host: string; port: number; username: string; hasPassword: boolean; direct: boolean }
+/** No `id`: a new profile. No `password`: the saved one stays; an empty one removes it. */
+export type ProxyProfileInput = { id?: string; name: string; protocol: string; host: string; port: number; username: string; password?: string; direct?: boolean }
+/** `assignments`: "*", a provider or "provider/account key" to a profile id; the most specific wins, "*" is always set in profiles mode. */
+/** `blocked`: all traffic is off, except updates of NabuCode itself. */
+export type ProxySettings = { mode: ProxyMode; host: string; port: number; profiles: ProxyProfile[]; assignments: Record<string, string>; blocked: boolean }
 
 export type ProviderAuth = "account" | "key" | "custom"
 /** `accounts`: accounts or keys added; a custom provider counts as one. `failed`: every turned-on account or key ended with an error. */
@@ -321,6 +334,19 @@ export type Requests = {
   setProviderEnabled: { params: { provider: string; enabled: boolean }; result: Done }
   providerAccounts: { params: { provider: string }; result: Account[] }
   providerUsage: { params: { provider: string }; result: UsageBar[] }
+  /** Fresh quotas of one account, or of all with no `id` (ChatGPT). */
+  providerRefreshQuota: { params: { provider: string; id?: string }; result: Done }
+  proxySettings: { params: undefined; result: ProxySettings }
+  /** Manual mode uses `host` and `port`. */
+  proxySetMode: { params: { mode: ProxyMode; host: string; port: number }; result: ProxySettings }
+  proxySaveProfile: { params: ProxyProfileInput; result: ProxySettings }
+  /** Refused while something is assigned to the profile. */
+  proxyDeleteProfile: { params: { id: string }; result: ProxySettings }
+  /** An empty `id` drops the assignment. */
+  proxyAssign: { params: { scope: string; id: string }; result: ProxySettings }
+  proxyTest: { params: { id: string }; result: { ip: string; ms: number } }
+  /** Turning traffic off stops running sessions; turning it on checks the providers again. */
+  proxySetBlocked: { params: { blocked: boolean }; result: ProxySettings }
   sessionContext: { params: { sessionID: string }; result: ContextParts }
   providerLogin: { params: { provider: string; language?: string; timezone?: string }; result: { url: string } }
   providerLoginFinish: { params: { provider: string; code: string }; result: Done }

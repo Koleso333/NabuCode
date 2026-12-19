@@ -1,4 +1,5 @@
 mod check;
+mod codex;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,9 @@ struct Entry {
     plan: Option<String>,
     status: AccountStatus,
     models: Vec<Model>,
+    catalog: serde_json::Value,
     quota: Vec<Quota>,
+    fetched_at_ms: Option<u64>,
 }
 
 impl Entry {
@@ -41,14 +44,22 @@ impl Entry {
 
     fn apply_check(
         &mut self,
-        models: Result<Vec<Model>, String>,
+        models: Result<(Vec<Model>, serde_json::Value), String>,
         usage: check::Usage,
         email: Option<String>,
     ) {
         self.email = email.or(self.email.take());
         self.plan = usage.plan;
-        self.status = status(&models, &usage.quota);
+        let models = models.map(|(models, catalog)| {
+            self.catalog = catalog;
+            models
+        });
+        self.status = match &models {
+            Ok(_) => quota_status(&usage.quota),
+            Err(message) => AccountStatus::Error { message: message.clone() },
+        };
         self.models = models.unwrap_or_default();
+        self.fetched_at_ms = usage.fetched_at_ms;
         self.quota = usage.quota;
     }
 }
@@ -60,6 +71,7 @@ struct State {
     /// Account each session talks through, so its prompt cache keeps working.
     sessions: HashMap<String, String>,
     prefer_free: bool,
+    adaptive_quota: bool,
 }
 
 /// ChatGPT subscription accounts (Plus, Pro and others); requests go to one of the working ones.
@@ -255,7 +267,7 @@ impl ChatGptAccounts {
         let mut version = self.version.lock().await;
         version.refresh_if_due(self.events.network.proxy("chatgpt-account", "")).await;
         let models = check::models(&probe, &self.transport(""), version.current()).await?;
-        if models.is_empty() {
+        if models.0.is_empty() {
             return Err("ChatGPT returned no available models for the imported account".into());
         }
         let usage = check::usage(&probe, &self.transport("")).await;
@@ -354,16 +366,25 @@ impl ChatGptAccounts {
 
     pub async fn check_periodic(&self) {
         self.refresh_catalog().await;
-        let keys: Vec<String> = {
+        let (adaptive, keys) = {
             let state = self.state.lock().unwrap();
-            state
+            let keys: Vec<String> = state
                 .entries
                 .iter()
                 .filter(|e| matches!(e.status, AccountStatus::Limit { .. }))
+                .filter(|e| !state.adaptive_quota || !e.quota.iter().any(|q| {
+                    q.remaining <= 0.0 && q.reset.as_deref()
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                        .is_some_and(|at| at > chrono::Utc::now())
+                }))
                 .map(|e| e.key.clone())
-                .collect()
+                .collect();
+            (state.adaptive_quota, keys)
         };
-        if !keys.is_empty() {
+        if adaptive {
+            // Recover exhausted accounts after reset even if no requests can be routed.
+            join_all(keys.iter().map(|key| self.poll_quota(Some(key), false))).await;
+        } else if !keys.is_empty() {
             self.check(&keys).await;
         }
     }
@@ -393,10 +414,11 @@ impl ChatGptAccounts {
         {
             let mut state = self.state.lock().unwrap();
             for (key, models) in updates {
-                if let Ok(models) = models
+                if let Ok((models, catalog)) = models
                     && !models.is_empty()
                     && let Some(entry) = state.entries.iter_mut().find(|entry| entry.key == key)
                 {
+                    entry.catalog = catalog;
                     entry.models = models;
                     changed = true;
                 }
@@ -409,32 +431,54 @@ impl ChatGptAccounts {
 
     /// Reads only the quota of every account; an account whose read fails keeps its last one.
     pub async fn refresh_quota(&self) {
+        self.poll_quota(None, false).await;
+    }
+
+    async fn poll_quota(&self, only: Option<&str>, force: bool) -> (bool, usize, usize) {
+        self.poll_matching(|e| only.is_none_or(|key| key == e.key), force).await
+    }
+
+    async fn poll_matching(&self, include: impl Fn(&Entry) -> bool, force: bool) -> (bool, usize, usize) {
+        let mut updated = 0;
+        let mut changed = false;
         let plugins: Vec<(String, Arc<ChatGptSub>)> = self
             .state
             .lock()
             .unwrap()
             .entries
             .iter()
-            .filter(|e| self.file.enabled(&e.key))
+            .filter(|e| self.file.enabled(&e.key) && include(e))
             .map(|e| (e.key.clone(), e.plugin.clone()))
             .collect();
         let usages = join_all(
             plugins
                 .iter()
-                .map(|(key, plugin)| async move { check::usage(plugin, &self.transport(key)).await }),
+                .map(|(key, plugin)| async move { check::read_usage(plugin, &self.transport(key), force, false).await }),
         )
         .await;
+        let total = plugins.len();
         {
             let mut state = self.state.lock().unwrap();
+            let adaptive = state.adaptive_quota;
             for ((key, _), usage) in plugins.into_iter().zip(usages) {
                 if let Some(entry) = state.entries.iter_mut().find(|e| e.key == key)
                     && !usage.quota.is_empty()
                 {
+                    updated += 1;
+                    changed |= entry.quota != usage.quota || entry.plan != usage.plan;
+                    entry.fetched_at_ms = usage.fetched_at_ms;
                     entry.quota = usage.quota;
+                    if !adaptive && !force { continue }
+                    entry.plan = usage.plan;
+                    if matches!(entry.status, AccountStatus::Work | AccountStatus::Limit { .. })
+                        && !entry.models.is_empty() {
+                        entry.status = quota_status(&entry.quota);
+                    }
                 }
             }
         }
         self.changed(false);
+        (changed, updated, total)
     }
 
     /// Reads models, plan, email and quota; an account works once its models come back.
@@ -623,7 +667,9 @@ fn entry(file: &Arc<AccountsFile<Credentials>>, key: String, email: Option<Strin
         plan: None,
         status: AccountStatus::Unchecked,
         models: Vec::new(),
+        catalog: serde_json::Value::Null,
         quota: Vec::new(),
+        fetched_at_ms: None,
     }
 }
 
@@ -637,21 +683,16 @@ fn headroom(entry: &Entry) -> f64 {
 }
 
 /// An account with a window used up is at its limit even before a request fails.
-fn status(models: &Result<Vec<Model>, String>, quota: &[Quota]) -> AccountStatus {
-    match models {
-        Err(message) => AccountStatus::Error {
-            message: message.clone(),
+fn quota_status(quota: &[Quota]) -> AccountStatus {
+    match quota.iter().find(|q| q.remaining <= 0.0) {
+        Some(q) => AccountStatus::Limit {
+            message: format!(
+                "The {} window is used up until {}",
+                q.family,
+                q.reset.as_deref().unwrap_or("its reset")
+            ),
         },
-        Ok(_) => match quota.iter().find(|q| q.remaining <= 0.0) {
-            Some(q) => AccountStatus::Limit {
-                message: format!(
-                    "The {} window is used up until {}",
-                    q.family,
-                    q.reset.as_deref().unwrap_or("its reset")
-                ),
-            },
-            None => AccountStatus::Work,
-        },
+        None => AccountStatus::Work,
     }
 }
 

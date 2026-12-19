@@ -18,6 +18,12 @@ const [compacting, setCompacting] = createStore<Record<string, CompactionPhase |
 const [queues, setQueues] = createStore<Record<string, Prompt[]>>({});
 export { sessions, busy, queues, compacting };
 
+const turnEndListeners = new Set<(sessionId: string) => void>();
+/** A session went from working to idle. */
+export function onTurnEnd(listener: (sessionId: string) => void) {
+  turnEndListeners.add(listener);
+}
+
 export const compactionsOf = (id: string) => sessions[id]?.compactions ?? [];
 
 const loaded = new Set<string>();
@@ -390,9 +396,12 @@ onServerEvent(event => {
       questions.delete(event.session.id);
       setSessions(produce(all => { delete all[event.session.id]; }));
       break;
-    case "sessionStatus":
+    case "sessionStatus": {
+      const ended = busy[event.sessionID] && event.status.type === "idle";
       markStatus(event.sessionID, event.status);
+      if (ended) turnEndListeners.forEach(listener => listener(event.sessionID));
       break;
+    }
     case "messageUpdated": {
       const id = event.message.sessionID;
       if (chats[id]) putMessage(id, messageInfo(event.message));

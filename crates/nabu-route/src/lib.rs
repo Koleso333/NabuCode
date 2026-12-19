@@ -40,6 +40,7 @@ pub use ncore::cancel::or_cancel;
 
 pub struct Router {
     events: Events,
+    pause: providers::Pause,
     providers_ready: watch::Sender<bool>,
     pub models: Arc<Models>,
 }
@@ -56,11 +57,12 @@ impl Router {
         Self::load(data_dir, net.clone(), net, extra, Events::new(notify))
     }
 
-    pub fn with_network(data_dir: &Path, resolve: Resolve, notify: impl Fn(Event) + Send + Sync + 'static) -> Self {
+    /// Every provider and account goes through the connection `resolve` gives for it.
+    pub fn with_network(data_dir: &Path, extra: Option<Provider>, resolve: Resolve, notify: impl Fn(Event) + Send + Sync + 'static) -> Self {
         let net = resolve("", "").net;
         let mut events = Events::new(notify);
         events.network = network::Network(Some(resolve));
-        Self::load(data_dir, net.clone(), net, None, events)
+        Self::load(data_dir, net.clone(), net, extra, events)
     }
 
     fn load(
@@ -114,33 +116,53 @@ impl Router {
             custom,
             quota_asked: Default::default(),
         });
-        Self { events, providers_ready: watch::channel(false).0, models }
+        Self { events, pause: Default::default(), providers_ready: watch::channel(false).0, models }
     }
 
     /// Background work after startup: checks the stored accounts of the providers that are on.
     pub async fn start(&self) {
         use types::ProviderAuth;
-        use futures_util::future::join_all;
         self.forward_provider_events();
         tokio::spawn(self.models.aistudio.clone().unload_idle());
         // Key providers can hold dozens of slow keys, so their models arrive later through events.
         let registry = self.registry();
         let accounts = async {
-            join_all(registry.enabled(ProviderAuth::Account).iter().map(|handle| handle.check_all())).await;
+            registry.check(&[ProviderAuth::Account], false).await;
             self.providers_ready.send_replace(true);
         };
-        let keys = registry.enabled(ProviderAuth::Key);
-        tokio::join!(accounts, join_all(keys.iter().map(|handle| handle.check_all())));
-        if self.models.custom.refresh_auto(&self.models.core, &self.models.known()).await {
-            let _ = self.events.send(Event::ProvidersChanged);
-        }
+        tokio::join!(accounts, registry.check(&[ProviderAuth::Key], false));
+        let custom = async {
+            if self.models.custom.refresh_auto(&self.models.core, &self.models.known()).await {
+                let _ = self.events.send(Event::ProvidersChanged);
+            }
+        };
+        self.pause.run(custom, true).await;
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
-                let handles = [ProviderAuth::Account, ProviderAuth::Key].into_iter().flat_map(|auth| registry.enabled(auth));
-                join_all(handles.map(|handle| async move { handle.check_periodic().await })).await;
+                registry.check(&[ProviderAuth::Account, ProviderAuth::Key], true).await;
             }
         });
+    }
+
+    /// Checks every account and key of the providers that are on again, as on startup, in the background.
+    pub fn recheck(&self) {
+        use types::ProviderAuth;
+        let registry = self.registry();
+        tokio::spawn(async move { registry.check(&[ProviderAuth::Account, ProviderAuth::Key], false).await });
+    }
+
+    /// While traffic is off no check runs and accounts keep their last status.
+    pub fn pause(&self) {
+        self.pause.set(true);
+    }
+
+    /// Traffic is back: checks run again, now too when asked or when some were missed meanwhile.
+    pub fn resume(&self, recheck: bool) {
+        self.pause.set(false);
+        if self.pause.take_missed() | recheck {
+            self.recheck();
+        }
     }
 
 
@@ -171,11 +193,12 @@ impl Router {
         self.models.custom.get(&id)?;
         let models = self.models.clone();
         let events = self.events.clone();
+        let pause = self.pause.clone();
         tokio::spawn(async move {
             let notify = || {
                 let _ = events.send(Event::ProviderUpdated { provider: id.clone() });
             };
-            let _ = models.custom.check_keys(&models.core, &id, notify).await;
+            pause.run(async { let _ = models.custom.check_keys(&models.core, &id, notify).await; }, false).await;
         });
         Ok(())
     }
@@ -208,13 +231,15 @@ impl Router {
 
     pub fn refresh_antigravity(&self) {
         let accounts = self.models.antigravity.clone();
-        tokio::spawn(async move { accounts.check_all().await });
+        let pause = self.pause.clone();
+        tokio::spawn(async move { pause.run(accounts.check_all(), true).await });
     }
 
     pub fn coarena_quota(&self) -> types::CoArenaQuota {
         let quota = self.models.coarena.coarena_quota();
         let accounts = self.models.coarena.clone();
-        tokio::spawn(async move { accounts.refresh_coarena().await });
+        let pause = self.pause.clone();
+        tokio::spawn(async move { pause.run(accounts.refresh_coarena(), false).await });
         quota
     }
 

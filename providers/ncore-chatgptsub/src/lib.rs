@@ -200,10 +200,29 @@ impl ChatGptSub {
         Ok(value)
     }
 
+    /// Forward native Codex payloads without translating tool definitions or SSE events.
+    pub async fn codex_response(
+        &self, transport: &dyn Transport, body: Bytes, compact: bool, turn_state: Option<String>,
+    ) -> Result<HttpResponse, Error> {
+        let mut headers = vec![("content-type".into(), "application/json".into())];
+        if let Some(state) = turn_state {
+            headers.push(("x-codex-turn-state".into(), state));
+        }
+        let suffix = if compact { "/compact" } else { "" };
+        self.authorized(Sender::Transport(transport), HttpRequest {
+            method: "POST".into(), url: format!("{API_BASE}/codex/responses{suffix}"), headers, body,
+        }).await
+    }
+
     /// Usage only; never generates tokens. Concurrent polls share a 60-second cache.
     pub async fn usage(&self, transport: &dyn Transport) -> Result<UsageSnapshot, Error> {
+        self.read_usage(transport, false).await
+    }
+
+    pub async fn read_usage(&self, transport: &dyn Transport, force: bool) -> Result<UsageSnapshot, Error> {
         let mut cache = self.usage.lock().await;
-        if cache.next.is_some_and(|next| next > Instant::now()) {
+        if cache.next.is_some_and(|next| next > Instant::now())
+            && (!force || cache.snapshot.as_ref().is_none_or(|s| s.stale)) {
             return cache
                 .snapshot
                 .clone()
@@ -247,7 +266,8 @@ impl ChatGptSub {
 
 fn validate_target(request: &HttpRequest) -> Result<(), Error> {
     let valid = match request.method.as_str() {
-        "POST" => request.url == format!("{API_BASE}/codex/responses"),
+        "POST" => request.url == format!("{API_BASE}/codex/responses")
+            || request.url == format!("{API_BASE}/codex/responses/compact"),
         "GET" => {
             request.url == format!("{API_BASE}/wham/usage")
                 || request
@@ -281,7 +301,7 @@ fn authenticate(request: &mut HttpRequest, credentials: &Credentials) {
             "accept",
             "session_id",
             "session-id",
-            "x-codex-turn-state",
+
         ]
         .iter()
         .any(|name| key.eq_ignore_ascii_case(name))
@@ -299,7 +319,7 @@ fn authenticate(request: &mut HttpRequest, credentials: &Credentials) {
         ),
         (
             "accept".into(),
-            if request.method == "POST" {
+            if request.method == "POST" && !request.url.ends_with("/compact") {
                 "text/event-stream"
             } else {
                 "application/json"
@@ -413,8 +433,8 @@ mod tests {
         ])));
         let plugin = plugin();
         let first = plugin.usage(&transport).await.unwrap();
-        plugin.usage.lock().await.next = None;
-        let stale = plugin.usage(&transport).await.unwrap();
+        assert_eq!(plugin.usage(&transport).await.unwrap().fetched_at, first.fetched_at);
+        let stale = plugin.read_usage(&transport, true).await.unwrap();
         assert!(stale.stale);
         assert_eq!(stale.value, first.value);
         assert_eq!(stale.fetched_at, first.fetched_at);
@@ -430,6 +450,7 @@ mod tests {
                 > Duration::from_secs(115)
         );
         assert!(plugin.usage(&transport).await.unwrap().stale);
+        assert!(plugin.read_usage(&transport, true).await.unwrap().stale);
     }
 
     #[tokio::test]

@@ -33,6 +33,8 @@ pub(crate) use run::test_model;
 
 #[derive(Default)]
 struct State {
+    /// The person turned all traffic off: queued messages wait instead of starting turns
+    traffic_off: bool,
     docs: HashMap<String, Doc>,
     running: HashMap<String, Arc<Interrupt>>,
     /// Background tasks by session; dropping a session's entry kills them.
@@ -506,6 +508,15 @@ impl Sessions {
     pub fn abort(&self, id: &str) {
         if let Some(interrupt) = self.state.lock().unwrap().running.get(id) {
             interrupt.abort();
+        }
+    }
+
+    /// Turning traffic off stops every running reply; queued messages stay queued.
+    pub fn set_traffic_off(&self, off: bool) {
+        let mut state = self.state.lock().unwrap();
+        state.traffic_off = off;
+        if off {
+            state.running.values().for_each(|interrupt| interrupt.abort());
         }
     }
 
