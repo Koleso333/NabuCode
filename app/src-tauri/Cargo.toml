@@ -1,6 +1,6 @@
 [package]
 name = "alwaysend-tauri"
-version = "0.1.4-nightly.261220"
+version = "0.1.4-beta.1"
 edition = "2024"
 
 [features]

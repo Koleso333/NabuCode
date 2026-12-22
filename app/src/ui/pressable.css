@@ -1,0 +1,13 @@
+/* Подсветка — отдельная пластина под содержимым. Нажатие утапливает её на 2px одинаково с каждой стороны, текст стоит на месте.
+   --spread выпускает пластину за край кнопки, у которой нет своих полей */
+.pressable { position: relative; isolation: isolate; display: flex; flex: none; align-items: center; min-width: 0; margin: 0; padding: 0; border: 0;
+  border-radius: var(--round-row); background: none; color: var(--tone-plain); text-align: left; cursor: pointer; user-select: none; outline: 0; --sink: 2px; --spread: 0px; }
+.pressable::before { content: ""; position: absolute; inset: calc(var(--sink) * var(--press, 0) - var(--spread)) calc(var(--sink) * var(--press, 0) - var(--spread-x, var(--spread))); z-index: -1; border-radius: inherit;
+  background: color-mix(in srgb, var(--hover-tint) calc(var(--fa, 0) * 100%), var(--plate, transparent));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hover-tint) calc(var(--ra, 0) * 100%), var(--plate-edge, transparent)); }
+.pressable.selected { --plate: color-mix(in srgb, var(--hover-tint) 14%, transparent); }
+/* «Закрыть» у окна: подсветка сразу красная */
+.pressable.alarm::before { background: color-mix(in srgb, var(--critical) calc(var(--hv, 0) * 100%), transparent); box-shadow: none; }
+.pressable:disabled { cursor: default; opacity: .5; }
+.pressable:disabled::before { background: var(--plate, transparent); box-shadow: inset 0 0 0 1px var(--plate-edge, transparent); }
+.keyboard-focus .pressable:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }

@@ -1,5 +1,5 @@
 import { createEffect, createMemo, For, Match, on, onCleanup, onMount, Show, Switch, type Accessor } from "solid-js";
-import { Glyph } from "../controls";
+import { Button, wholeWidth } from "../ui";
 import { tr } from "../i18n";
 import { preferences } from "../preferences";
 import { Markdown } from "./markdown";
@@ -119,7 +119,7 @@ function UserMessage(props: { message: Message }) {
   const time = () => new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(props.message.created);
   return <div class="user-message">
     <Show when={props.message.attachments?.length}><div class="user-files"><For each={props.message.attachments}>{file => <AttachmentTile file={file} />}</For></div></Show>
-    <Show when={props.message.text}><div class="user-text"><For each={pieces()}>{piece =>
+    <Show when={props.message.text}><div ref={wholeWidth} class="user-text"><For each={pieces()}>{piece =>
       typeof piece === "string" ? piece : <span class="mark">{markText(piece)}</span>}</For></div></Show>
     <div class="user-meta"><span>{time()}</span><CopyButton text={() => props.message.text ?? ""} label={tr().chat.copyMessage} /></div>
   </div>;
@@ -336,7 +336,7 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
   return <>
     <Show when={chat()?.parentId}>
       <div class="agent-head">
-        <button type="button" class="chat-back" onClick={props.onBack}><Glyph name="arrow-left" size={15} /><span>{tr().chat.backToChat}</span></button>
+        <Button icon="grid/back" label={tr().chat.backToChat} onClick={props.onBack} />
         <span class="agent-title" style={{ color: agentColor(chat()?.agent ?? "") }}>{agentName(chat()?.agent)}</span>
       </div>
     </Show>

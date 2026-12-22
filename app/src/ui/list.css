@@ -1,0 +1,10 @@
+.list { flex: 0 1 auto; min-height: 0; }
+.scroller { flex: 1; min-height: 0; }
+.fade-edges { overflow-y: auto; scrollbar-width: none;
+  mask-image: linear-gradient(to bottom, transparent, black var(--fade-top, 0px), black calc(100% - var(--fade-bottom, 0px)), transparent); }
+.fade-edges::-webkit-scrollbar { display: none; }
+.fold { overflow: clip; }
+.fold.leaving { pointer-events: none; }
+.fold-inner { display: flow-root; transform-origin: top; }
+.list-head { height: 28px; padding: 8px 10px 4px; font: var(--type-note); color: var(--muted); }
+.list-note { height: 30px; padding: 6px 10px; font: var(--type-small); color: var(--muted); }

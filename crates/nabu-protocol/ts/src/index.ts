@@ -81,7 +81,7 @@ export type ProxySettings = { mode: ProxyMode; host: string; port: number; profi
 
 export type ProviderAuth = "account" | "key" | "custom"
 /** `accounts`: accounts or keys added; a custom provider counts as one. `failed`: every turned-on account or key ended with an error. */
-export type ProviderEntry = { id: string; name: string; auth: ProviderAuth; accounts: number; enabled: boolean; failed: boolean }
+export type ProviderEntry = { id: string; name: string; auth: ProviderAuth; accounts: number; enabled: boolean; failed: boolean; loading: boolean }
 /**
  * One bar of a provider's usage. `share`: `used` of `total` = 1; `label` is the provider's own window or family name.
  * `idle`: the window starts with the first request. `partial`: some keys weren't checked, so the sum is short.
@@ -348,7 +348,8 @@ export type Requests = {
   /** Turning traffic off stops running sessions; turning it on checks the providers again. */
   proxySetBlocked: { params: { blocked: boolean }; result: ProxySettings }
   sessionContext: { params: { sessionID: string }; result: ContextParts }
-  providerLogin: { params: { provider: string; language?: string; timezone?: string }; result: { url: string } }
+  providerLogin: { params: { provider: string; language?: string; timezone?: string; colors?: { background: string; text: string } }; result: { url: string } }
+  providerLoginCancel: { params: { provider: string }; result: Done }
   providerLoginFinish: { params: { provider: string; code: string }; result: Done }
   providerImportCookies: { params: { provider: string; cookie: string }; result: Done }
   providerAddKeys: { params: { provider: string; keys: string[] }; result: Done }
@@ -358,6 +359,7 @@ export type Requests = {
   /** The account's verification QR (base64 PNG, empty until shown); starts the verification when it is not running. */
   providerVerification: { params: { provider: string; email: string }; result: { qr: string } }
   providerCheckAll: { params: { provider: string }; result: Done }
+  providerCheckAccount: { params: { provider: string; email: string; id?: string }; result: Done }
   providerPreferFree: { params: { provider: string }; result: boolean }
   setProviderPreferFree: { params: { provider: string; enabled: boolean }; result: Done }
   hiddenModels: { params: undefined; result: ModelKey[] }

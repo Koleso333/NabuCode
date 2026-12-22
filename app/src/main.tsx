@@ -1,3 +1,4 @@
+import { NewProjectDialog, RenameProjectDialog } from "./project-dialogs";
 import { composerIcons } from "./composer-icons";
 import { createSpring } from "./spring";
 import { batch, createComputed, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack, type JSX } from "solid-js";
@@ -12,13 +13,21 @@ import { applyFonts, installFont, loadCatalog } from "./fonts";
 import { preferences, setPreference } from "./preferences";
 import { contextUsage, createDemo, demoContextParts, demoUsage, models, type Model, type Project, type Session } from "./data";
 import type { Prompt } from "@nabu/protocol";
-import { barFraction, Usage } from "./usage";
+import { barFraction } from "./usage";
 import { providersLoaded, providersReady, usageOf, watchProvider } from "./providers";
 import { openProviderPage } from "./settings-providers";
 import { chosenEffort, chosenFast, chosenModel, contextOf, effortFor, keyOf, modelRef, pickEffort, pickFast, pickModel } from "./composer-model";
-import { EffortPicker, effortName } from "./effort-picker";
-import { closeOnOutside, ConfirmDialog, ContextMenu, createPicker, Glyph, IconButton, MenuItem, Press, SidebarRow, Ring } from "./controls";
-import { shortcutAction, type ShortcutAction, SettingsNav, SettingsPanel, type SettingsTab } from "./settings";
+import { ChoicePicker, type Choice } from "./pickers/choice";
+import { EffortPicker, effortName } from "./pickers/effort";
+import { ModelPicker } from "./pickers/model";
+import { UsagePicker } from "./pickers/usage";
+import { Icon, IconButton, Label, notify, Popup, Toasts } from "./ui";
+import { Sidebar, type Removal } from "./sidebar/sidebar";
+import { revealProject } from "./sidebar/state";
+import { TitleBar, type BarTool } from "./titlebar/titlebar";
+import { Press, Ring } from "./controls";
+import { shortcutAction, type ShortcutAction, SettingsPanel } from "./settings";
+import { SettingsNav, type SettingsTab } from "./sidebar/settings-nav";
 import { proxySettings, trafficOff } from "./proxy";
 import { chats, ensureChat, type Attachment } from "./chat/model";
 import { AttachmentTray, DropOverlay, pickFiles, readAttachment, restoreAttachment, readPasted, releaseAttachment, watchFileDrops } from "./attachments";
@@ -26,8 +35,7 @@ import { play } from "./chat/engine";
 import { demoMode, directServer, stopChat } from "./chat/actions";
 import { accepted, nextMessageId, archiveSession, busy as serverBusy, createSession, deleteSession, interruptSession, openChat, renameSession, queues, recentCount, send as sendToServer, unqueue, serverPath, sessions as serverSessions, watchDirectories } from "./chat/remote";
 import { addProject as addServerProject, listBranches, projectsLoaded, removeProject, renameProject, reorderProjects, samePath, serverProjects, switchBranch } from "./projects";
-import { createReorder } from "./reorder";
-import { Scrollbar, type ScrollbarControl } from "./scrollbar";
+import type { ScrollbarControl } from "./scrollbar";
 import { isHidden, providerIcon, serverModels } from "./catalog";
 import { history, nextScript } from "./chat/scenarios";
 import { Timeline } from "./chat/timeline";
@@ -41,132 +49,23 @@ import { TerminalPanel } from "./terminal-panel";
 import { panelMode, PanelHeader, PanelOffline, panelOffline, panelSession, startPanel } from "./panel";
 import { BrowserPanel } from "./browser-panel";
 import { ensureBrowser } from "./browsers";
-import { ModelPicker } from "./model-picker";
-import { Selector } from "./selector";
 import { ComposerField, type FieldControl } from "./composer-field";
-import { hasContent, marksOf, piecesOf, plainText, prepend, type Piece } from "./marks";
-import { draftOf, keepDraft, restoreFiles, finishDraft, holdDraft, mergeDraft, recoverDrafts, watchDraft, withDraft } from "./drafts";
+import { hasContent, marksOf, piecesOf, plainText, type Piece } from "./marks";
+import { newChatDraft, draftOf, keepDraft, restoreFiles, finishDraft, holdDraft, mergeDraft, recoverDrafts, watchDraft, withDraft } from "./drafts";
 import { DiffView, FilePanel, type FilesTab, type OpenedDiff } from "./file-panel";
 import { loadTerminals, openTerminal, terminalsOf } from "./terminals";
 import "./chat/chat.css";
 import "./styles.css";
 
-function CoderMenu() {
-  const [open, setOpen] = createSignal(false);
-  let trigger!: HTMLDivElement;
-  return <div class="coder-menu" ref={trigger}>
-    <Press class="coder-trigger" label="Coder" selected={open()} onClick={() => setOpen(!open())}>
-      <span>Coder</span><Glyph name="chevron-down" size={14} />
-    </Press>
-    <Show when={open()}>
-      <div class="popup picker panel-frame" ref={el => closeOnOutside(el, trigger, () => setOpen(false))}>
-        <Press label="Coder" class="selector-row" onClick={() => setOpen(false)}>
-          <span>Coder</span><Glyph name="check-small" size={16} />
-        </Press>
-      </div>
-    </Show>
-  </div>;
-}
-
 type Panel = "model" | "project" | "branch" | "usage" | "effort";
 
+// Под шапкой содержимое начинается на её нижней линии. Панель расширения пока со старой шапкой
+const barHeight = panelMode ? 36 : 40;
+
 const emptyDemo = (): ReturnType<typeof createDemo> => ({ projects: [], projectChoices: [], sessions: [], recent: [] });
+// Без проекта у сервера пустая папка, у начатого чата своя
+const noProject = (path = ""): Project => ({ path, name: tr().composer.noProject, branch: "" });
 const folderProject = (path: string): Project => ({ path, name: path.split(/[\\/]/).filter(Boolean).at(-1) || path, branch: "" });
-
-function DialogButton(props: { label: string; onClick: () => void; class?: string; children: JSX.Element; disabled?: boolean; variant?: "primary" }) {
-  return <Press label={props.label} class={`dialog-button ${props.class || ""}`} onClick={props.onClick} disabled={props.disabled} variant={props.variant}>{props.children}</Press>;
-}
-
-function NewProjectDialog(props: { onClose: () => void; onAdd: (project: Project) => void; onError: (message: string) => void }) {
-  const [name, setName] = createSignal("");
-  const [path, setPath] = createSignal("");
-  const [suggestedName, setSuggestedName] = createSignal("");
-  const ready = createMemo(() => !!name().trim() && !!path());
-  let nameInput!: HTMLInputElement;
-  onMount(() => requestAnimationFrame(() => nameInput.focus()));
-
-  async function chooseFolder() {
-    try {
-      const selected = await open({ directory: true, multiple: false, title: tr().newProject.folder });
-      if (!selected) return;
-      const folderName = selected.split(/[\\/]/).filter(Boolean).at(-1) || "";
-      if (!name().trim() || name() === suggestedName()) setName(folderName);
-      setSuggestedName(folderName);
-      setPath(selected);
-    } catch (cause) {
-      props.onError(typeof cause === "string" ? cause : tr().newProject.chooseFailed);
-    }
-  }
-
-  function add() {
-    if (!ready()) return;
-    props.onAdd({ name: name().trim(), path: path(), branch: "Main" });
-  }
-
-  return <div class="dialog-backdrop" onPointerDown={event => { if (event.target === event.currentTarget) props.onClose(); }}>
-    <div class="new-project-dialog" role="dialog" aria-modal="true" aria-labelledby="new-project-title">
-      <div class="new-project-card panel-frame">
-        <div class="new-project-heading"><h2 id="new-project-title">{tr().newProject.title}</h2><IconButton name="close" label={tr().common.close} size={14} width={20} onClick={props.onClose} /></div>
-        <label class="new-project-name"><Glyph name="pencil-line" size={26} />
-          <input ref={nameInput} value={name()} placeholder={tr().newProject.name} aria-label={tr().newProject.name} onInput={event => setName(event.currentTarget.value)} onKeyDown={event => { if (event.key === "Enter") add(); }} />
-        </label>
-        <div class="new-project-divider" />
-        <div class="new-project-folder-label">{tr().newProject.folder}</div>
-        <DialogButton label={tr().newProject.chooseFolder} class="new-project-folder" onClick={() => void chooseFolder()}>
-          <Show when={path()}><Glyph name="folder" size={26} /></Show>
-          <span class="truncate">{path() || tr().newProject.clickToAdd}</span>
-        </DialogButton>
-      </div>
-      <Show when={ready()}><DialogButton label={tr().newProject.addLabel} class="new-project-add" variant="primary" onClick={add}>{tr().newProject.add}</DialogButton></Show>
-    </div>
-  </div>;
-}
-
-function RenameProjectDialog(props: { name: string; onClose: () => void; onSave: (name: string) => void }) {
-  const [name, setName] = createSignal(props.name);
-  const ready = createMemo(() => !!name().trim());
-  let nameInput!: HTMLInputElement;
-  onMount(() => requestAnimationFrame(() => { nameInput.focus(); nameInput.select(); }));
-  const save = () => { if (ready()) props.onSave(name().trim()); };
-
-  return <div class="dialog-backdrop" onPointerDown={event => { if (event.target === event.currentTarget) props.onClose(); }}>
-    <div class="rename-project-dialog" role="dialog" aria-modal="true" aria-labelledby="rename-project-title">
-      <div class="new-project-card rename-project-card panel-frame">
-        <div class="new-project-heading"><h2 id="rename-project-title">{tr().renameProject.title}</h2><IconButton name="close" label={tr().common.close} size={14} width={20} onClick={props.onClose} /></div>
-        <label class="new-project-name"><Glyph name="pencil-line" size={26} />
-          <input ref={nameInput} value={name()} placeholder={tr().newProject.name} aria-label={tr().newProject.name} onInput={event => setName(event.currentTarget.value)} onKeyDown={event => { if (event.key === "Enter") save(); }} />
-        </label>
-      </div>
-      <DialogButton label={tr().renameProject.save} class={`rename-project-save ${ready() ? "" : "empty"}`} variant="primary" onClick={save}>{tr().renameProject.save}</DialogButton>
-    </div>
-  </div>;
-}
-
-type ChatList = "project" | "recent";
-// Both take the chat out of the lists after a confirmation; the key also names its texts
-type ChatRemoval = "deleteChat" | "archiveChat";
-
-// The chat's row while it is renamed: Enter or a click elsewhere saves, Escape keeps the old name
-function ChatNameField(props: { title: string; onDone: (title?: string) => void }) {
-  let input!: HTMLInputElement;
-  let done = false;
-  const finish = (title?: string) => {
-    if (done) return;
-    done = true;
-    props.onDone(title);
-  };
-  onMount(() => { input.focus(); input.select(); });
-  return <div class="sidebar-row chat-name-row">
-    <input ref={input} class="chat-name-field" value={props.title} aria-label={tr().chatMenu.rename} onBlur={() => finish(input.value)}
-      onKeyDown={event => {
-        if (event.key === "Enter") finish(input.value);
-        else if (event.key === "Escape") finish();
-        else return;
-        event.preventDefault();
-        event.stopPropagation();
-      }} />
-  </div>;
-}
 
 function Dot() { return <span class="dot" />; }
 
@@ -175,15 +74,17 @@ function App() {
   applyFonts();
   const [demo, setDemo] = createSignal(demoMode ? createDemo("C:\\src\\NabuCode") : emptyDemo());
   const [addedProjects, setAddedProjects] = createSignal<Project[]>([]);
-  // The folder a new chat goes to: the one picked, else the last one used, else the first project, else Home
-  const [chosenProject, setProject] = createSignal<Project | null>(demo().projects[0] ?? null);
-  const [startFolder, setStartFolder] = createSignal<Project | null>(null);
+  // Проект нового чата: null — выбрано «Без проекта», undefined — ещё не выбирали, берётся прошлый
+  const [chosenProject, setProject] = createSignal<Project | null | undefined>();
   const lastProjectKey = "alwaysend-project";
   const lastProject = localStorage.getItem(lastProjectKey);
-  createEffect(() => { if (!demoMode && chosenProject()) localStorage.setItem(lastProjectKey, chosenProject()!.path); });
-  const project = () => chosenProject()
-    ?? projectChoices().find(item => lastProject !== null && samePath(item.path, lastProject))
-    ?? projectChoices()[0] ?? startFolder() ?? folderProject("");
+  createEffect(() => { if (!demoMode && chosenProject() !== undefined) localStorage.setItem(lastProjectKey, chosenProject()?.path ?? ""); });
+  const project = () => {
+    const chosen = chosenProject();
+    if (chosen) return chosen;
+    if (chosen === null || lastProject === "") return noProject();
+    return projectChoices().find(item => lastProject !== null && samePath(item.path, lastProject)) ?? projectChoices()[0] ?? noProject();
+  };
   const availableModels = () => demoMode ? models : serverModels();
   // The server compacts by these; without a chosen model it refuses a custom compaction with a clear error
   const sendCompaction = () => {
@@ -224,12 +125,6 @@ function App() {
   const [windowSize, setWindowSize] = createSignal({ width: innerWidth, height: innerHeight });
   const [maximized, setMaximized] = createSignal(false);
   const [panel, setPanel] = createSignal<Panel | null>(null);
-  const showPicker = (kind: Panel) => createPicker(() => panel() === kind ? kind : null);
-  const modelOpen = showPicker("model");
-  const projectOpen = showPicker("project");
-  const branchOpen = showPicker("branch");
-  const effortOpen = showPicker("effort");
-  const usageOpen = showPicker("usage");
   const [branches, setBranches] = createSignal<string[]>([]);
   const [branchError, setBranchError] = createSignal("");
   const [newProjectOpen, setNewProjectOpen] = createSignal(false);
@@ -304,13 +199,7 @@ function App() {
   const [dragging, setDragging] = createSignal(false);
   const [targetHeight, setFieldHeight] = createSignal(39);
   const fieldHeight = createSpring(targetHeight, .24);
-  const [projectsVisible, setProjectsVisible] = createSignal(true);
-  const [recentVisible, setRecentVisible] = createSignal(true);
-  const [contextMenu, setContextMenu] = createSignal<{ x: number; y: number; project?: Project; chat?: Session; list?: ChatList } | null>(null);
-  // The row being renamed: a chat is listed both in its project and in the recent ones
-  const [renamingChat, setRenamingChat] = createSignal<{ id: string; list: ChatList } | null>(null);
-  const [removingChat, setRemovingChat] = createSignal<{ chat: Session; removal: ChatRemoval } | null>(null);
-  const [openProjects, setOpenProjects] = createSignal(new Set<string>(demo().projects.slice(0, 2).map(item => item.path)));
+  if (demoMode) demo().projects.slice(0, 2).forEach(item => revealProject(item.path));
   let localSession = 0;
   let mirror!: HTMLDivElement;
   let composerField!: FieldControl;
@@ -345,7 +234,7 @@ function App() {
   const fitFiles = (width: number) => Math.round(Math.max(300, Math.min(width, 640, panelRoom() - visibleBrowser())));
   const workspaceWidth = createMemo(() => windowSize().width - visibleSidebar() - visibleFiles() - visibleBrowser());
   const composerWidth = createMemo(() => Math.min(706, workspaceWidth() - (panelMode || workspaceWidth() < 560 ? 24 : 50)));
-  const composerLeft = createMemo(() => (workspaceWidth() - composerWidth()) / 2);
+  const composerLeft = createMemo(() => Math.floor((workspaceWidth() - composerWidth()) / 2));
   const composerRight = createMemo(() => workspaceWidth() - composerWidth() - composerLeft());
   const projectChoices = createMemo(() => demoMode
     ? [...demo().projectChoices, ...addedProjects().filter(item => !demo().projectChoices.some(project => project.path === item.path))]
@@ -363,7 +252,7 @@ function App() {
     .sort((a, b) => b.time.updated - a.time.updated)
     .map(item => ({
       id: item.id, title: item.title, busy: !!serverBusy[item.id],
-      project: projectChoices().find(choice => samePath(choice.path, item.directory)) ?? folderProject(item.directory),
+      project: item.noProject ? noProject(item.directory) : projectChoices().find(choice => samePath(choice.path, item.directory)) ?? folderProject(item.directory),
     })), { key: "id" })));
   const listedSessions = () => listed;
   const recentSessions = createMemo(() => demoMode ? demo().recent : listedSessions().slice(0, recentCount));
@@ -379,15 +268,14 @@ function App() {
     return groups;
   });
   const sidebarProjects = createMemo(() => projectChoices().filter(item => sessionsByProject().has(item.path)));
-  const projectDrag = createReorder({ keys: () => sidebarProjects().map(item => item.path), onMove: moveProject });
 
   const showBranch = () => !session() && !!activeProject().branch;
   createEffect(() => { document.documentElement.dataset.marks = preferences.markStyle; });
   const terminalShown = () => terminalOpen() && !settingsOpen() && !demoMode && !!activeProject().path;
   // The chat keeps at least 220px under the title bar
-  const fitTerminal = (height: number) => Math.round(Math.max(120, Math.min(height, windowSize().height - 35 - (attachments().length ? 284 : 220))));
+  const fitTerminal = (height: number) => Math.round(Math.max(120, Math.min(height, windowSize().height - barHeight + 1 - (attachments().length ? 284 : 220))));
   const terminalHeight = createMemo(() => fitTerminal(preferences.terminalHeight));
-  function roomHeight() { return windowSize().height - 35 - (terminalShown() ? terminalHeight() : 0); }
+  function roomHeight() { return windowSize().height - barHeight + 1 - (terminalShown() ? terminalHeight() : 0); }
   // A chat switched to or created with the panel open gets a tab, as opening the panel would give
   createEffect(on(chatId, id => { if (id && browserShown()) openFirstBrowserTab(id); }));
   createEffect(on(() => activeProject().path, path => {
@@ -409,15 +297,16 @@ function App() {
   }
   createEffect(() => { draft(); session(); attachments(); composerWidth(); roomHeight(); settingsOpen(); queueHeight(); requestAnimationFrame(resizeField); });
 
-  function newSession() {
+  function newSession(target?: Project) {
     closeSettings();
     setOpenedDiff(null);
     setAgentChat(null);
     if (!session()) {
+      if (target) setProject(target);
       requestAnimationFrame(() => composerField.focus());
       return;
     }
-    setProject(session()?.project ?? project());
+    setProject(target ?? (serverSessions[session()!.id]?.noProject ? null : session()!.project));
     setActiveChat(null);
     setPanel(null);
     setError(null);
@@ -425,7 +314,6 @@ function App() {
   }
   function openSession(next: Session) {
     if (!demoMode) openChat(next.id);
-    setProject(next.project);
     setAgentChat(null);
     setActiveChat({ session: next });
     setPanel(null);
@@ -454,8 +342,8 @@ function App() {
     pickerKey = draftKey();
     filePicker.click();
   }));
-  // Each chat keeps what was typed in it, and a new chat one per project; they live through restarts
-  const draftKey = createMemo(() => session()?.id ?? `new:${serverPath(project().path).toLowerCase()}`);
+  // Each chat keeps what was typed in it; the new chat has one draft for any project, so choosing one leaves the text. They live through restarts
+  const draftKey = createMemo(() => session()?.id ?? newChatDraft);
   const [restoring, setRestoring] = createSignal(false);
   const [editedId, setEditedId] = createSignal<string>();
   let restoreVersion = 0;
@@ -488,12 +376,12 @@ function App() {
   createEffect(on(chatId, () => setOpenedDiff(null)));
   createEffect(() => {
     const id = chatId();
-    if (!demoMode && id && (!serverSessions[id] || serverSessions[id].time.archived)) untrack(newSession);
+    if (!demoMode && id && (!serverSessions[id] || serverSessions[id].time.archived)) untrack(() => newSession());
   });
   function historyReady() { return demoMode || !chatId() || !!chats[chatId()!]?.ready; }
   const composerVisible = () => !settingsOpen() && !agentChat() && !pendingAsk() && !openedDiff() && !panelOffline() && !document.querySelector('[aria-modal="true"]');
   const attachmentProblem = (file: Attachment) => file.image && !model().images ? tr().attachments.unsupported : undefined;
-  const canSend = () => historyReady() && !!model().id && !restoring() && !agentChat() && (panelMode || !!activeProject().path) && (hasContent(draft()) || attachments().length > 0) && !attachments().some(attachmentProblem);
+  const canSend = () => historyReady() && !!model().id && !restoring() && !agentChat() && (hasContent(draft()) || attachments().length > 0) && !attachments().some(attachmentProblem);
   // A command runs on a chat that exists and is quiet; otherwise its mark turns red and nothing is sent
   const commandsWork = () => !!session() && !viewedBusy();
   const [commandRefused, setCommandRefused] = createSignal(false);
@@ -514,8 +402,7 @@ function App() {
     if (!target) {
       const next = { id: `local-${++localSession}`, project: project(), title: text.split("\n")[0] || files[0].name };
       setLocalSessions(entries => [...entries, next]);
-      setOpenProjects(paths => new Set([...paths, next.project.path]));
-      setProjectsVisible(true);
+      if (next.project.path) revealProject(next.project.path);
       openSession(next);
       target = next;
     }
@@ -525,11 +412,11 @@ function App() {
   }
   const creating = new Map<string, Promise<Session>>();
   function startSession(key: string, origin: Project) {
-    const pending = creating.get(key);
+    const pending = creating.get(origin.path);
     if (pending) return pending;
     const creation = (panelMode ? createSession("", panelSession()) : createSession(origin.path)).then(created => {
-      if (!panelMode && !samePath(created.directory, origin.path)) throw new Error(created.directory);
-      const target = { id: created.id, title: created.title, project: origin };
+      if (!panelMode && origin.path && !samePath(created.directory, origin.path)) throw new Error(created.directory);
+      const target = { id: created.id, title: created.title, project: origin.path ? origin : noProject(created.directory) };
       if (draftKey() === key) {
         const typed = draft();
         const files = attachments();
@@ -537,13 +424,12 @@ function App() {
           keepDraft(created.id, typed, files);
           keepDraft(key, [], []);
         }
-        setOpenProjects(paths => new Set([...paths, origin.path]));
-        setProjectsVisible(true);
+        if (origin.path) revealProject(origin.path);
         openSession(target);
       }
       return target;
-    }).finally(() => creating.delete(key));
-    creating.set(key, creation);
+    }).finally(() => creating.delete(origin.path));
+    creating.set(origin.path, creation);
     return creation;
   }
 
@@ -608,11 +494,6 @@ function App() {
     if (!demoMode) openChat(id);
     setAgentChat(id);
   }
-  function toggleProject(path: string) {
-    const next = new Set(openProjects());
-    next.has(path) ? next.delete(path) : next.add(path);
-    setOpenProjects(next);
-  }
   // Only the projects shown in the sidebar move; the hidden ones keep their places in the full list
   function moveProject(from: number, to: number) {
     if (demoMode) return;
@@ -626,24 +507,17 @@ function App() {
     setRenaming(null);
     if (!demoMode) renameProject(path, name).catch((cause: Error) => setError(cause.message));
   }
-  function renameChat(target: Session, title?: string) {
-    setRenamingChat(null);
-    if (title === undefined || title.trim() === target.title || demoMode) return;
-    renameSession(target.id, title).catch((cause: Error) => setError(cause.message));
+  function renameChat(target: Session, title: string) {
+    if (!demoMode) renameSession(target.id, title).catch((cause: Error) => setError(cause.message));
   }
-  function confirmRemoval(chat: Session | undefined, removal: ChatRemoval) {
-    setContextMenu(null);
-    if (chat) setRemovingChat({ chat, removal });
-  }
-  function removeChat(target: Session, removal: ChatRemoval) {
+  function removeChat(target: Session, removal: Removal) {
     if (session()?.id === target.id) newSession();
     const remove = removal === "deleteChat" ? deleteSession : archiveSession;
     if (!demoMode) remove(target.id).catch((cause: Error) => setError(cause.message));
   }
   function forgetProject(path: string) {
-    setContextMenu(null);
     if (demoMode) return;
-    if (chosenProject() && samePath(chosenProject()!.path, path)) setProject(null);
+    if (chosenProject() && samePath(chosenProject()!.path, path)) setProject(undefined);
     removeProject(path).catch((cause: Error) => setError(cause.message));
   }
   // Settings show the sidebar; leaving them brings back what was there before
@@ -669,43 +543,15 @@ function App() {
     if (terminalOpen()) setTerminalOpen(false);
     if (newProjectOpen()) setNewProjectOpen(false);
     if (renaming()) setRenaming(null);
-    if (contextMenu()) setContextMenu(null);
-    if (removingChat()) setRemovingChat(null);
   });
   function togglePanel(next: Panel) { setPanel(panel() === next ? null : next); }
   function openEffort() { togglePanel("effort"); }
-  createEffect(() => {
-    const kind = panel();
-    if (!kind || settingsOpen()) return;
-    const align = () => {
-      const anchor = workspace.querySelector<HTMLElement>(".popup-anchor:not([inert])");
-      const trigger = workspace.querySelector<HTMLElement>(`button[data-panel-trigger="${kind}"]`);
-      if (!trigger || !anchor) return;
-      const bounds = workspace.getBoundingClientRect();
-      const rect = trigger.getBoundingClientRect();
-      const center = rect.left - bounds.left + rect.width / 2;
-      const above = rect.top - bounds.top - 18;
-      const below = bounds.bottom - rect.bottom - 18;
-      const down = workspace.classList.contains("home") && (below >= 150 || below > above);
-      anchor.style.left = Math.max(8, Math.min(center - anchor.offsetWidth / 2, bounds.width - anchor.offsetWidth - 8)) + "px";
-      anchor.style.top = down ? rect.bottom - bounds.top + 10 + "px" : "";
-      anchor.style.bottom = down ? "" : bounds.bottom - rect.top + 10 + "px";
-      anchor.style.setProperty("--picker-room", Math.max(80, down ? below : above) + "px");
-    };
-    const observer = new ResizeObserver(align);
-    observer.observe(workspace);
-    const frame = requestAnimationFrame(() => {
-      align();
-      workspace.querySelector<HTMLInputElement>(".popup-anchor:not([inert]) input")?.focus({ preventScroll: true });
-      for (const element of workspace.querySelectorAll(".composer, .composer-controls, .composer-controls button, .popup-anchor")) observer.observe(element);
-    });
-    onCleanup(() => { cancelAnimationFrame(frame); observer.disconnect(); });
-  });
+  const panelButton = (kind: Panel) => () => document.querySelector<HTMLElement>(`button[data-panel-trigger="${kind}"]`) ?? undefined;
   // The list opens once it is loaded: the popup takes its height from the first rows it shows
   let branchPath = "";
   createEffect(on(() => activeProject().path, () => {
     branchPath = "";
-    if (panel() === "branch") closePanel(false);
+    if (panel() === "branch") closePanel();
   }));
   async function openBranches() {
     if (panel() === "branch") return closePanel();
@@ -739,17 +585,8 @@ function App() {
     }
     setActiveChat(null);
     setNewProjectOpen(false);
-    setProjectsVisible(true);
   }
-  function closePanel(restoreFocus = true) {
-    const previous = panel();
-    if (!previous) return;
-    setPanel(null);
-    if (restoreFocus) requestAnimationFrame(() => {
-      if (panel()) return;
-      document.querySelector<HTMLElement>(`button[data-panel-trigger="${previous}"]`)?.focus();
-    });
-  }
+  function closePanel() { setPanel(null); }
   async function openProject(path = activeProject().path) {
     try {
       await invoke("open_project", { path });
@@ -757,9 +594,6 @@ function App() {
     } catch (cause) {
       setError(tr().errors.openFolder(path));
     }
-  }
-  function dismissOutside(event: PointerEvent) {
-    if (panel() && !(event.target as HTMLElement).closest(".popup, [data-panel-trigger]")) closePanel(false);
   }
   function toggleFiles(tab: FilesTab) {
     setFilesTab(filesShown() && filesTab() === tab ? null : tab);
@@ -775,17 +609,19 @@ function App() {
     void ensureBrowser(id).catch(showFailure);
   }
   function toggleTerminal() {
+    if (!activeProject().path) return;
     if (terminalShown()) return setTerminalOpen(false);
     setTerminalOpen(true);
     if (!terminalsOf(activeProject().path).length) newTerminal();
   }
   function newTerminal() {
+    if (!activeProject().path) return;
     setTerminalOpen(true);
     void openTerminal(activeProject().path).catch(showFailure);
   }
   const commands: Record<ShortcutAction, () => void> = {
     openSettings, toggleSidebar: () => setSidebarOpen(value => !value), openProject: openNewProject,
-    newSession, toggleChanges: () => toggleFiles("changes"), toggleFileTree: () => toggleFiles("files"),
+    newSession: () => newSession(), toggleChanges: () => toggleFiles("changes"), toggleFileTree: () => toggleFiles("files"),
     chooseModel: () => { if (composerVisible() && !modelLoading()) togglePanel("model"); },
     nextEffort: () => {
       const levels = model().efforts;
@@ -850,13 +686,6 @@ function App() {
     handle.addEventListener("pointerup", stop);
     handle.addEventListener("pointercancel", stop);
   }
-  function titlePointerDown(event: PointerEvent) {
-    if ((event.target as HTMLElement).closest("button, input")) return;
-    event.preventDefault();
-    if (event.detail === 2) void appWindow?.toggleMaximize();
-    else void appWindow?.startDragging();
-  }
-
   if (demoMode) for (const entry of history) {
     const known = demo().sessions.find(item => item.id === entry.chatId);
     ensureChat(entry.chatId, known?.title ?? entry.text);
@@ -865,10 +694,6 @@ function App() {
 
   onMount(() => {
     applyTheme();
-    for (const icon of ["arrow-left", "arrow-right", "reload", "dots-vertical", "plus", "close", "globe"]) {
-      const image = new Image();
-      image.src = import.meta.env.BASE_URL + "icons/" + icon + ".svg";
-    }
     const updateSize = () => setWindowSize({ width: innerWidth, height: innerHeight });
     const updateTheme = () => applyTheme();
     const dropKeyboardFocus = () => document.documentElement.classList.remove("keyboard-focus");
@@ -876,7 +701,6 @@ function App() {
     window.addEventListener("resize", updateSize);
     window.addEventListener("keydown", keyDown);
     window.addEventListener("keyup", keyUp);
-    window.addEventListener("pointerdown", dismissOutside);
     window.addEventListener("pointerdown", dropKeyboardFocus);
     colorScheme.addEventListener("change", updateTheme);
     const stopDrops = watchFileDrops({ enabled: composerVisible, onDragging: setDragging, onDrop: pending => void addAttachments(pending) });
@@ -885,16 +709,16 @@ function App() {
     if (direct) connectDirectly(direct);
     else if (panelMode) startPanel();
     if ((appWindow || demoMode) && !panelMode) void startUpdates().catch(() => {});
-    if (!demoMode && !panelMode) startAlerts(id => { const target = listedSessions().find(item => item.id === id); if (target) openSession(target); });
+    if (!demoMode && !panelMode) startAlerts(id => { const target = listedSessions().find(item => item.id === id); if (target) openSession(target); },
+      id => session()?.id === id && !settingsOpen() && !agentChat() && !openedDiff());
     if (appWindow) {
       void startConnection();
       projectReady = demoMode ? invoke<string>("project_root").then(root => {
         const next = createDemo(root);
         setDemo(next);
-        setProject(next.projects[0]);
-        setOpenProjects(new Set(next.projects.slice(0, 2).map(item => item.path)));
-      }).catch(() => {}) : invoke<{ path: string; name: string }>("start_folder").then(folder => {
-        setStartFolder({ path: serverPath(folder.path), name: folder.name, branch: "" });
+        next.projects.slice(0, 2).forEach(item => revealProject(item.path));
+      }).catch(() => {}) : invoke<{ path: string; name: string } | null>("start_folder").then(folder => {
+        if (folder) setProject({ path: serverPath(folder.path), name: folder.name, branch: "" });
       }).catch(() => {});
     }
     // A server that doesn't answer shouldn't hold the start screen: its banner says what went wrong
@@ -928,114 +752,48 @@ function App() {
       window.removeEventListener("resize", updateSize);
       window.removeEventListener("keydown", keyDown);
       window.removeEventListener("keyup", keyUp);
-      window.removeEventListener("pointerdown", dismissOutside);
       window.removeEventListener("pointerdown", dropKeyboardFocus);
       colorScheme.removeEventListener("change", updateTheme);
       stopDrops();
     });
   });
 
-  const row = (title: string, action: (() => void) | undefined, options?: { icon?: string; tail?: JSX.Element; selected?: () => boolean; large?: boolean; onContextMenu?: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent> }) =>
-    <SidebarRow title={title} onClick={action} icon={options?.icon} tail={options?.tail} selected={options?.selected?.()} large={options?.large} onContextMenu={options?.onContextMenu} />;
+  // Уведомления живут в наборе, старый сигнал ошибки только передаёт им текст
+  createEffect(() => {
+    const text = error();
+    if (!text) return;
+    notify("error", text);
+    setError(null);
+  });
+  const noFolder = () => !activeProject().path;
+  const browserTool: BarTool = { icon: "bar/globe", get label() { return tr().window.browser; }, get active() { return browserShown(); }, onClick: () => { if (!demoMode) toggleBrowser(); } };
+  const folderTools: BarTool[] = [
+    { icon: "bar/terminal", get label() { return tr().window.terminal; }, get active() { return terminalShown(); }, get disabled() { return noFolder(); }, onClick: () => { if (!demoMode) toggleTerminal(); } },
+    { icon: "bar/files", get label() { return tr().window.fileTree; }, get active() { return filesShown() && filesTab() === "files"; }, get disabled() { return noFolder(); }, onClick: () => { if (!demoMode) toggleFiles("files"); } },
+    { icon: "bar/review", get label() { return tr().window.changes; }, get active() { return filesShown() && filesTab() === "changes"; }, get disabled() { return noFolder(); }, onClick: () => { if (!demoMode) toggleFiles("changes"); } },
+  ];
+  const tools = () => settingsOpen() ? [] : session() ? [browserTool, ...folderTools] : folderTools;
+  const chooseProject = (item: Project | null) => { if (!session()) setProject(item); closePanel(); };
+  const projectList = (): Choice[] => {
+    const sameName = (item: Project) => projectChoices().some(other => other !== item && other.name === item.name);
+    return projectChoices().map(item => ({ key: item.path, label: item.name, icon: "grid/folder", hint: sameName(item) ? item.path : undefined, picked: item === activeProject(), onPick: () => chooseProject(item) }));
+  };
+  const withoutProject = (): Choice => ({ key: "", label: tr().composer.noProject, icon: "grid/folder", picked: !activeProject().path, onPick: () => chooseProject(null) });
+  const branchList = (): Choice[] => branches().map(name => ({ key: name, label: name, icon: "grid/branch", picked: name === activeProject().branch, onPick: () => void chooseBranch(name) }));
 
-  const sessionRow = (item: Session, list: ChatList) => <Show when={renamingChat()?.id === item.id && renamingChat()?.list === list} fallback={
-    <SidebarRow title={item.title} onClick={() => openSession(item)} selected={session()?.id === item.id}
-      tail={<Show when={item.busy || chats[item.id]?.busy}><Ring fraction={.68} size={13} loading /></Show>}
-      onContextMenu={event => {
-        event.preventDefault();
-        setContextMenu({ x: event.clientX, y: event.clientY, chat: item, list });
-      }} />}>
-    <ChatNameField title={item.title} onDone={title => renameChat(item, title)} />
-  </Show>;
-  const section = (title: string, expanded: boolean, toggle: () => void, add = false) =>
-    <div class="sidebar-section">
-      <Press label={title} class="section-button" onClick={toggle}><span>{title}</span><Glyph name={expanded ? "chevron-down" : "chevron-right"} size={13} /></Press>
-      <Show when={add}><IconButton name="plus" label={tr().sidebar.addProject} width={23} onClick={openNewProject} /></Show>
-    </div>;
-
-  return <div class="app-shell" style={{ "--sidebar-width": `${visibleSidebar()}px`, "--sidebar-content-width": `${sidebarWidth()}px` }}>
-    <Show when={contextMenu()}>{menu => <Show when={menu().project} fallback={
-      <ContextMenu x={menu().x} y={menu().y} label={tr().chatMenu.label} onClose={() => setContextMenu(null)}>
-        <MenuItem icon="trash" label={tr().chatMenu.delete} onClick={() => confirmRemoval(menu().chat, "deleteChat")} />
-        <MenuItem icon="archive" label={tr().chatMenu.archive} onClick={() => confirmRemoval(menu().chat, "archiveChat")} />
-        <div class="context-menu-separator" role="separator" />
-        <MenuItem icon="pencil-line" label={tr().chatMenu.rename} onClick={() => {
-          const { chat, list } = menu();
-          setContextMenu(null);
-          if (chat && list) setRenamingChat({ id: chat.id, list });
-        }} />
-      </ContextMenu>}>{target => <ContextMenu x={menu().x} y={menu().y} label={tr().projectMenu.label} onClose={() => setContextMenu(null)}>
-        <MenuItem icon="explorer" label={tr().projectMenu.reveal} onClick={() => { setContextMenu(null); void openProject(target().path); }} />
-        <MenuItem icon="pencil-line" label={tr().projectMenu.rename} onClick={() => { setContextMenu(null); setRenaming(target()); }} />
-        <div class="context-menu-separator" role="separator" />
-        <MenuItem icon="trash" label={tr().projectMenu.remove} onClick={() => forgetProject(target().path)} />
-      </ContextMenu>}</Show>}</Show>
-    <Show when={!panelMode} fallback={<PanelHeader intro={!session()} onNewChat={newSession} />}>
-    <div class="titlebar panel-frame" classList={{ "dialog-open": newProjectOpen() || !!renaming() }} onPointerDown={titlePointerDown}>
-      <div class="title-left">
-        <IconButton name={sidebarOpen() ? "sidebar-open" : "sidebar"} label={tr().window.sidebar} size={16} selected={sidebarOpen()} onClick={() => setSidebarOpen(!sidebarOpen())} />
-        <IconButton name="new-session" label={tr().window.newChat} class="title-new-chat" size={16} selected={!session()} onClick={newSession} />
-        <Show when={proxySettings()?.blocked}><span class="traffic-off">{tr().window.trafficOff}</span></Show>
-      </div>
-      <div class="title-session truncate" classList={{ active: !!session() }}>{viewTitle() || tr().window.newChat}</div>
-      <Show when={!settingsOpen()}>
-        <div class="title-tools">
-          <Show when={session()}>
-            <IconButton name="globe" label={tr().window.browser} selected={browserShown()} onClick={demoMode ? undefined : toggleBrowser} />
-          </Show>
-          <IconButton name="terminal" label={tr().window.terminal} selected={terminalShown()} onClick={demoMode ? undefined : toggleTerminal} />
-          <IconButton name="file-tree" label={tr().window.fileTree} selected={filesShown() && filesTab() === "files"} onClick={demoMode ? undefined : () => toggleFiles("files")} />
-          <IconButton name="review" label={tr().window.changes} selected={filesShown() && filesTab() === "changes"} onClick={demoMode ? undefined : () => toggleFiles("changes")} />
-        </div>
-      </Show>
-      <div class="captions">
-        <Press label={tr().window.minimize} class="caption" onClick={() => void appWindow?.minimize()}><Glyph name="window-minimize" size={12} /></Press>
-        <Press label={maximized() ? tr().window.restore : tr().window.maximize} class="caption" onClick={() => void appWindow?.toggleMaximize()}><Glyph name={maximized() ? "window-restore" : "window-maximize"} size={12} /></Press>
-        <Press label={tr().common.close} class="caption close-caption" onClick={() => void appWindow?.close()}><Glyph name="window-close" size={12} /></Press>
-      </div>
-    </div>
+  return <div class="app-shell" style={{ "--height-bar": `${barHeight}px`, "--sidebar-width": `${visibleSidebar()}px`, "--sidebar-content-width": `${sidebarWidth()}px` }}>
+    <Show when={!panelMode} fallback={<PanelHeader intro={!session()} onNewChat={() => newSession()} />}>
+      <TitleBar title={viewTitle() || tr().window.newChat} inChat={!!session()} sidebarOpen={sidebarOpen()} covered={newProjectOpen() || !!renaming()} trafficOff={!!proxySettings()?.blocked}
+        maximized={maximized()} window={appWindow} tools={tools()} onSidebar={() => setSidebarOpen(!sidebarOpen())} onNewChat={() => newSession()} />
     </Show>
 
     <Show when={!panelMode}>
     <aside class="sidebar" classList={{ collapsed: !sidebarOpen() }}>
-      <Show when={!settingsOpen()} fallback={<div class="sidebar-content"><SettingsNav tab={settingsTab()} onTab={setSettingsTab} onBack={closeSettings} /></div>}>
-      <div class="sidebar-content chat-sidebar">
-        <Show when={sidebarOpen()}><CoderMenu /></Show>
-        {row(tr().sidebar.newChat, newSession, { icon: "new-session", large: true, selected: () => !session() })}
-        <div class="sidebar-primary-gap" />
-        <SidebarRow title={tr().sidebar.search} icon="magnifying-glass" large />
-        <div class="sidebar-primary-gap" />
-        <div class="sidebar-scroll">
-          {section(tr().sidebar.projects, projectsVisible(), () => setProjectsVisible(!projectsVisible()), true)}
-          <Show when={projectsVisible()}>
-            <div class="sidebar-section-gap" />
-            <For each={sidebarProjects()}>{(item, index) => {
-              const entries = () => sessionsByProject().get(item.path) ?? [];
-              // The row is the handle: a press on the project's sessions doesn't drag the project
-              const grab = (event: PointerEvent & { currentTarget: HTMLDivElement }) => {
-                const handle = event.currentTarget.firstElementChild as HTMLElement;
-                if (handle.contains(event.target as Node)) projectDrag.press(item.path, event, handle);
-              };
-              return <div ref={projectDrag.ref(item.path)} class="sidebar-project" classList={{ last: index() === sidebarProjects().length - 1, "drag-slot": projectDrag.isDragged(item.path) }}
-                style={projectDrag.style(item.path)} onPointerDown={grab}>
-                {row(item.name, () => toggleProject(item.path), { icon: "folder", tail: <span class="project-tail">
-                  <Show when={entries().some(value => value.busy)}><Ring fraction={.35} size={11} loading /></Show>
-                  <Glyph name={openProjects().has(item.path) ? "chevron-down" : "chevron-right"} size={15} />
-                </span>, onContextMenu: event => {
-                  event.preventDefault();
-                  setContextMenu({ x: event.clientX, y: event.clientY, project: item });
-                } })}
-                <Show when={openProjects().has(item.path) && !projectDrag.isDragged(item.path)}><div class="project-sessions"><For each={entries()}>{entry => sessionRow(entry, "project")}</For></div></Show>
-              </div>;
-            }}</For>
-          </Show>
-          <div class="recent-gap" />
-          {section(tr().sidebar.recent, recentVisible(), () => setRecentVisible(!recentVisible()))}
-          <Show when={recentVisible()}><div class="sidebar-section-gap" /><div class="recent-sessions"><For each={recentSessions()}>{entry => sessionRow(entry, "recent")}</For></div></Show>
-        </div>
-        <div class="sidebar-primary-gap" />
-        {row(tr().sidebar.settings, openSettings, { icon: "settings-gear", large: true })}
-      </div>
+      <Show when={!settingsOpen()} fallback={<SettingsNav tab={settingsTab()} onTab={setSettingsTab} onBack={closeSettings} />}>
+        <Sidebar projects={sidebarProjects()} chatsOf={path => sessionsByProject().get(path) ?? []} recent={recentSessions()} openChat={session()?.id}
+          onNewChat={newSession} onOpen={openSession} onAddProject={openNewProject} onMoveProject={moveProject}
+          onRevealProject={item => void openProject(item.path)} onRenameProject={setRenaming} onForgetProject={item => forgetProject(item.path)}
+          onRenameChat={renameChat} onRemoveChat={removeChat} onSettings={openSettings} />
       </Show>
     </aside>
     <Show when={sidebarOpen()}><div class="sidebar-resize" style={{ left: `${sidebarWidth() - 3}px` }} onPointerDown={startResize} /></Show>
@@ -1055,11 +813,11 @@ function App() {
       <div class="composer panel-frame">
         <Show when={queued().length}><div class="queue-rows"><For each={queued()}>{prompt =>
           <div class="queue-row">
-            <Glyph name="queued" size={14} />
+            <Icon name="queued" />
             <span class="queue-text">{[plainText(piecesOf(prompt.parts)), ...prompt.parts.map(part => part.type === "file" ? part.filename ?? "" : "")].filter(Boolean).join(" · ")}</span>
-            <Press label={tr().chat.interruptQueued} class="queue-button" onClick={() => void interruptSession(prompt.sessionID, prompt.messageID).catch(showFailure)}><Glyph name="skip-forward" size={15} /></Press>
-            <Press label={tr().chat.editQueued} class="queue-button" onClick={() => void editQueued(prompt)}><Glyph name="pencil-line" size={15} /></Press>
-            <Press label={tr().chat.removeQueued} class="queue-button" onClick={() => void unqueue(prompt.sessionID, prompt.messageID)}><Glyph name="close" size={15} /></Press>
+            <IconButton size="small" icon="grid/skip" label={tr().chat.interruptQueued} onClick={() => void interruptSession(prompt.sessionID, prompt.messageID).catch(showFailure)} />
+            <IconButton size="small" icon="grid/pencil" label={tr().chat.editQueued} onClick={() => void editQueued(prompt)} />
+            <IconButton size="small" icon="grid/close" label={tr().chat.removeQueued} onClick={() => void unqueue(prompt.sessionID, prompt.messageID)} />
           </div>}</For></div></Show>
         <Show when={!agentChat()}><Press class="icon-button" label={tr().composer.attach} onClick={attachFiles}><span innerHTML={composerIcons.plus} /></Press></Show>
         <input ref={filePicker} type="file" multiple hidden onChange={event => { void addAttachments(Promise.all([...event.currentTarget.files ?? []].map(readAttachment)), pickerKey || draftKey()); pickerKey = ""; event.currentTarget.value = ""; }} />
@@ -1077,41 +835,41 @@ function App() {
         </Press>
       </div>
       <div ref={mirror} class="composer-mirror" aria-hidden="true">{plainText(draft())}{"\u200b"}</div>
-      <Show when={modelOpen()}><div inert={panel() !== "model"} class="popup-anchor model-anchor"><ModelPicker items={availableModels().filter(item => !isHidden(item))} selected={model()} onSelect={item => { pickModel(chatId(), item); closePanel(); }}
-        onAction={panelMode ? undefined : () => { openSettings(); setSettingsTab("models"); }} /></div></Show>
-      <Show when={projectOpen()}><div inert={panel() !== "project"} class="popup-anchor project-anchor"><Selector items={projectChoices()} selected={activeProject()}
-        name={item => item.name} details={item => item.path} icon="folder" kind="project"
-        onAction={openNewProject} onSelect={item => { if (!session()) setProject(item); closePanel(); }} /></div></Show>
-      <Show when={branchOpen()}><div inert={panel() !== "branch"} class="popup-anchor project-anchor"><Selector items={branches()} selected={activeProject().branch}
-        name={item => item} details={() => ""} icon="branch" kind="branch" error={branchError()} onSelect={item => void chooseBranch(item)} /></div></Show>
-      <Show when={effortOpen() && effort()}>{level =>
-        <div inert={panel() !== "effort"} class="popup-anchor effort-anchor">
-          <EffortPicker levels={model().efforts} value={level()} fast={fast()} onFast={model().fast ? () => pickFast(chatId(), model(), !fast()) : undefined}
-            onPick={next => pickEffort(chatId(), model(), next)} onClose={closePanel} /></div>}</Show>
-      <Show when={usageOpen() && hasUsage()}><div inert={panel() !== "usage"} class="popup-anchor usage-anchor"><Usage bars={usageBars()} context={context()} onOpen={providerPage()} loadParts={contextParts()} /></div></Show>
+      <Popup open={panel() === "model"} anchor={panelButton("model")} label={tr().composer.model(model().name)} width={300} maxHeight={452} onClose={closePanel}>
+        <ModelPicker models={availableModels().filter(item => !isHidden(item))} selected={model()} onPick={item => { pickModel(chatId(), item); closePanel(); }}
+          onManage={panelMode ? undefined : () => { openSettings(); setSettingsTab("models"); }} /></Popup>
+      <Popup open={panel() === "effort"} anchor={panelButton("effort")} label={tr().composer.effortTitle} width={170} onClose={closePanel}>
+        <EffortPicker levels={model().efforts} value={effort() ?? ""} fast={fast()} onFast={model().fast ? () => pickFast(chatId(), model(), !fast()) : undefined}
+          onPick={level => { pickEffort(chatId(), model(), level); closePanel(); }} /></Popup>
+      <Popup open={panel() === "usage"} anchor={panelButton("usage")} label={tr().composer.usage} width={320} onClose={closePanel}>
+        <UsagePicker bars={usageBars()} context={context()} onOpen={providerPage()} loadParts={contextParts()} /></Popup>
+      <Popup open={panel() === "project"} anchor={panelButton("project")} label={tr().composer.project(activeProject().name)} width={300} maxHeight={380} onClose={closePanel}>
+        <ChoicePicker choices={projectList()} last={withoutProject()} search={tr().selector.searchProjects} action={{ icon: "grid/plus", label: tr().selector.addProject, onClick: openNewProject }} /></Popup>
+      <Popup open={panel() === "branch"} anchor={panelButton("branch")} label={tr().composer.branch(activeProject().branch)} width={300} maxHeight={340} onClose={closePanel}>
+        <ChoicePicker choices={branchList()} search={tr().selector.searchBranches} error={branchError()} /></Popup>
       <div class="composer-controls">
         <Show when={!agentChat() && !panelMode}>
-        <div class="project-chip" data-panel-trigger="project">
+        <div class="project-chip">
           <Press label={tr().composer.project(activeProject().name)} class="project-chip-name" panelTrigger="project" selected={panel() === "project"} onClick={session() ? undefined : () => togglePanel("project")}>
-            <span class="project-icon" innerHTML={composerIcons.folder} /><span class="truncate">{activeProject().name}</span>
+            <Icon name="grid/folder" /><Label text={activeProject().name} />
           </Press>
-          <Show when={showBranch()}><Dot /><Press label={tr().composer.branch(activeProject().branch)} class="project-chip-branch" panelTrigger="branch" selected={panel() === "branch"} onClick={demoMode ? undefined : () => void openBranches()}><Glyph name="branch" size={17} /><span class="truncate">{activeProject().branch}</span></Press></Show>
+          <Show when={showBranch()}><Dot /><Press label={tr().composer.branch(activeProject().branch)} class="project-chip-branch" panelTrigger="branch" selected={panel() === "branch"} onClick={demoMode ? undefined : () => void openBranches()}><Icon name="grid/branch" /><Label text={activeProject().branch} /></Press></Show>
         </div>
         </Show>
         <div class="controls-right">
-          <Press label={tr().composer.model(shownModel().name)} class={`model-trigger ${modelLoading() ? "loading" : ""}`} panelTrigger="model" selected={panel() === "model"} onClick={agentChat() || modelLoading() ? undefined : () => togglePanel("model")}><Glyph name={shownModel().provider.icon} size={17} /><span class="truncate">{shownModel().name}</span></Press>
+          <Press label={tr().composer.model(shownModel().name)} class={`model-trigger ${modelLoading() ? "loading" : ""}`} panelTrigger="model" selected={panel() === "model"} onClick={agentChat() || modelLoading() ? undefined : () => togglePanel("model")}><Icon name={shownModel().provider.icon} /><Label text={shownModel().name} /></Press>
           <Show when={effort()}>{level => <>
             <Dot />
             <Press label={tr().composer.effort(effortName(level()))} class="effort-trigger" panelTrigger="effort" selected={panel() === "effort"}
-              onClick={agentChat() ? undefined : openEffort}><span>{effortName(level())}</span></Press>
+              onClick={agentChat() ? undefined : openEffort}><Label text={effortName(level())} /></Press>
           </>}</Show>
           <Show when={model().fast && !effort()}>
             <Dot />
             <Press label="Fast" class="fast-trigger" selected={fast()} onClick={agentChat() ? undefined : () => pickFast(chatId(), model(), !fast())}>
-              <Glyph name={fast() ? "bolt-filled" : "bolt"} size={16} /></Press>
+              <Icon name={fast() ? "bolt-filled" : "bolt"} /></Press>
           </Show>
           <Show when={hasUsage()}><Dot /><Press label={tr().composer.usage} class="usage-trigger" panelTrigger="usage" selected={panel() === "usage"} onClick={() => togglePanel("usage")}>
-            <Ring fraction={usageRing()} /></Press></Show>
+            <Ring size={16} fraction={usageRing()} /></Press></Show>
         </div>
       </div>
       </div>
@@ -1127,15 +885,10 @@ function App() {
       onWidth={width => setPreference("browserWidth", fitBrowser(width))} onHide={() => setBrowserOpen(false)} /></Show>
     <Show when={terminalShown()}><TerminalPanel directory={activeProject().path} left={visibleSidebar()} height={terminalHeight()}
       onHeight={height => setPreference("terminalHeight", fitTerminal(height))} onHide={() => setTerminalOpen(false)} /></Show>
-    <Show when={newProjectOpen()}><NewProjectDialog onClose={() => setNewProjectOpen(false)} onAdd={project => void addProject(project)} onError={setError} /></Show>
-    <Show when={removingChat()}>{target => {
-      const text = () => tr()[target().removal];
-      return <ConfirmDialog title={text().title} description={text().description(target().chat.title)} action={text().action}
-        onConfirm={() => removeChat(target().chat, target().removal)} onClose={() => setRemovingChat(null)} />;
-    }}</Show>
-    <Show when={renaming()}>{target => <RenameProjectDialog name={target().name} onClose={() => setRenaming(null)} onSave={name => saveProjectName(target().path, name)} />}</Show>
+    <NewProjectDialog open={newProjectOpen()} onClose={() => setNewProjectOpen(false)} onAdd={project => void addProject(project)} onError={setError} />
+    <RenameProjectDialog project={renaming()} onClose={() => setRenaming(null)} onSave={saveProjectName} />
     <Show when={!panelMode}><ServerBanner /><UpdateDialogs /></Show>
-    <Show when={error()}><div class="error-toast panel-frame"><span>{error()}</span><IconButton name="close" label={tr().common.close} size={16} onClick={() => setError(null)} /></div></Show>
+    <Toasts closeLabel={tr().common.close} />
   </div>;
 }
 

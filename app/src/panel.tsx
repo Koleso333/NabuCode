@@ -1,6 +1,7 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { tr } from "./i18n";
-import { Glyph, IconButton, Press } from "./controls";
+import { Glyph, Press } from "./controls";
+import { IconButton } from "./ui";
 import { connection, connectDirectly } from "./server";
 
 /** alwaysend built for the side panel of the NabuCode extension in Chrome (`vite build --mode panel`). */
@@ -62,7 +63,7 @@ export function PanelHeader(props: { intro: boolean; onNewChat: () => void }) {
   return <div class="titlebar panel-frame">
     <div class="title-left">
       <Show when={!panelOffline()}>
-        <IconButton name="new-session" label={tr().window.newChat} class="title-new-chat" size={16} selected={props.intro} onClick={props.onNewChat} />
+        <IconButton icon="grid/new-chat" label={tr().window.newChat} selected={props.intro} onClick={props.onNewChat} />
       </Show>
     </div>
     <Show when={props.intro && !panelOffline() && current()}>{server => <div class="panel-server">

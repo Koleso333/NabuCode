@@ -15,9 +15,11 @@ export function playSound(name: string) {
   if (url) void new Audio(url).play().catch(() => undefined);
 }
 
+let watching: (sessionId: string) => boolean = () => false;
+
 function alert(event: AlertEvent, title: string, body: string, session: string) {
   if (preferences.soundsOn && preferences.sounds[event] !== "none") playSound(preferences.sounds[event]);
-  if (preferences.notifications[event] && isTauri()) void invoke("notify", { title, body, session }).catch(() => undefined);
+  if (preferences.notifications[event] && isTauri()) void invoke("notify", { title, body, session, watching: watching(session) }).catch(() => undefined);
 }
 
 // Markdown marks dropped, then the first two sentences; a heading or list line counts as one
@@ -67,8 +69,12 @@ async function questionAsked(question: QuestionRequest) {
   alert("questions", session.title || "NabuCode", excerpt(question.questions[0]?.question ?? ""), session.id);
 }
 
-/** Sound and Windows notification when a chat finishes or asks; the notification's click opens that chat. */
-export function startAlerts(openSession: (sessionId: string) => void) {
+/**
+ * Sound and Windows notification when a chat finishes or asks; the notification's click opens that chat.
+ * `watchingChat`: that chat is on screen, so no notification while the window is in front.
+ */
+export function startAlerts(openSession: (sessionId: string) => void, watchingChat: (sessionId: string) => boolean) {
+  watching = watchingChat;
   onTurnEnd(sessionId => void turnEnded(sessionId));
   onServerEvent(event => { if (event.type === "questionAsked") void questionAsked(event.request); });
   if (isTauri()) void listen<string>("notification-open", event => openSession(event.payload));

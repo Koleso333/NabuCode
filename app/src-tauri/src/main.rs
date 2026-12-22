@@ -50,15 +50,13 @@ struct Folder {
     name: String,
 }
 
-/// Where a new chat goes when no project is picked: the folder given with --project=, else the home folder
+/// The folder given with --project=: the first new chat opens in it
 #[tauri::command]
-fn start_folder() -> Folder {
-    if let Some(path) = project_arg() {
+fn start_folder() -> Option<Folder> {
+    project_arg().map(|path| {
         let name = std::path::Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
-        return Folder { path, name };
-    }
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    Folder { path: home.to_string_lossy().into_owned(), name: "Home".into() }
+        Folder { path, name }
+    })
 }
 
 /// The demo shows the NabuCode checkout it was started from

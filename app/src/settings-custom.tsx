@@ -2,9 +2,11 @@ import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import type { AccountStatus, CustomKeyInput, CustomKind, CustomModel, CustomProbe, CustomProvider, ProviderProtocol } from "@nabu/protocol";
 import { tr } from "./i18n";
-import { ConfirmDialog, Glyph, IconButton, Press } from "./controls";
-import { Button, FilterField, Page, Row, Section, TextBox, Toggle } from "./settings-parts";
-import { Choice } from "./settings";
+import { ConfirmDialog } from "./confirm";
+import { Choice, FilterField } from "./settings-parts";
+import { Button, Card, CardNote, CardRow, IconButton, Page, Tag, TextBox, Toggle } from "./ui";
+import { toneOf } from "./account-tone";
+import "./settings-custom.css";
 import { customOf, entryOf, loadCustom } from "./providers";
 import { providerIcon } from "./catalog";
 import { request } from "./server";
@@ -209,78 +211,63 @@ export function CustomProviderPage(props: { id: string; onBack: () => void }) {
     }
   }
 
-  const title = () => <span class="provider-heading">
-    <IconButton name="arrow-left" label={tr().settings.providers.page.back} size={16} width={24} onClick={back} />
-    <Glyph name={providerIcon(props.id)} size={20} /><span>{saved() ? entry()?.name ?? form.name : text().newTitle}</span>
-  </span>;
   const enabledToggle = <Show when={entry()}>{current => <Toggle label={tr().settings.providers.enabled(current().name)} on={current().enabled}
     onChange={on => void request("setProviderEnabled", { provider: current().id, enabled: on }).catch(showFailure)} />}</Show>;
 
   const checkButton = () => <Button label={check()?.state === "checking" ? text().checking : text().check}
     disabled={check()?.state === "checking" || !form.baseUrl.trim()} onClick={() => void checkConnection()} />;
-  const modelTools = <span class="section-tools">
-    <Show when={form.kind !== "auto"}>
-      <Button label={text().load} icon="reload" variant="ghost" disabled={check()?.state === "checking" || !form.baseUrl.trim()} onClick={() => void loadModels()} />
-      <Button label={text().addModel} icon="plus-small" variant="ghost" onClick={addModel} />
-    </Show>
-  </span>;
+  const modelTools = <Show when={form.kind !== "auto"}>
+      <Button label={text().load} icon="grid/reload" look="plain" disabled={check()?.state === "checking" || !form.baseUrl.trim()} onClick={() => void loadModels()} />
+      <Button label={text().addModel} icon="grid/plus" look="plain" onClick={addModel} />
+  </Show>;
 
-  return <Page title={title()} action={enabledToggle}>
-    <Show when={loaded()} fallback={<div role="status">{failed() ? <Button onClick={loadForm} label={tr().server.retry} /> : tr().common.loading}</div>}>
-    <Section title={text().connection}>
-      <Row title={text().kind} description={text().kinds[form.kind].description}>
+  return <Page title={saved() ? entry()?.name ?? form.name : text().newTitle} icon={providerIcon(props.id)} back={{ label: tr().settings.providers.page.back, onClick: back }} action={enabledToggle}>
+    <Show when={loaded()} fallback={<Show when={failed()} fallback={<CardNote text={tr().common.loading} />}><CardRow title={tr().server.failed}><Button label={tr().server.retry} onClick={() => void loadForm()} /></CardRow></Show>}>
+    <Card title={text().connection}>
+      <CardRow title={text().kind} description={text().kinds[form.kind].description}>
         <Choice<CustomKind> label={text().kind} options={kinds} value={form.kind} name={kind => text().kinds[kind].title}
           onChange={kind => { setForm("kind", kind); setCheck(null); }} />
-      </Row>
-      <Row class="wide" title={text().name.title} description={text().name.description}>
-        <TextBox label={text().name.title} placeholder={text().name.placeholder} value={form.name} class="grow" onInput={name => setForm("name", name)} />
-      </Row>
+      </CardRow>
+      <CardRow wide title={text().name.title} description={text().name.description}>
+        <TextBox label={text().name.title} placeholder={text().name.placeholder} value={form.name} onInput={name => setForm("name", name)} />
+      </CardRow>
       <Show when={form.kind !== "auto"}>
-        <Row class="wide" title={text().protocol}>
+        <CardRow wide title={text().protocol}>
           <Choice<ProviderProtocol> label={text().protocol} options={protocols} value={form.protocol} name={protocol => text().protocols[protocol]}
             onChange={protocol => setForm("protocol", protocol)} />
-        </Row>
+        </CardRow>
       </Show>
-      <Row class="wide" title={text().address.title} description={form.kind === "auto" ? text().address.auto : text().address.manual}>
-        <TextBox label={text().address.title} placeholder="https://…" value={form.baseUrl} class="grow" onInput={url => setForm("baseUrl", url)} />
+      <CardRow wide title={text().address.title} description={form.kind === "auto" ? text().address.auto : text().address.manual}>
+        <TextBox label={text().address.title} placeholder="https://…" value={form.baseUrl} onInput={url => setForm("baseUrl", url)} />
         {checkButton()}
-      </Row>
-      <Show when={check()?.state === "done" && check() as { text: string }}>{done => <div class="settings-row custom-check">
-        <Glyph name="check" size={16} /><span class="custom-check-text">{done().text}</span>
-      </div>}</Show>
-      <Show when={check()?.state === "failed" && check() as { message: string }}>{failed => <div class="settings-row custom-check failed">
-        <Glyph name="circle-x" size={16} />
-        <span class="custom-check-text">{failed().message}<Show when={form.kind === "auto"}><span class="custom-check-hint">{text().switchKind}</span></Show></span>
-      </div>}</Show>
-    </Section>
+      </CardRow>
+      <Show when={check()?.state === "done" && check() as { text: string }}>{done => <CardNote icon="grid/check" tone="good" text={done().text} />}</Show>
+      <Show when={check()?.state === "failed" && check() as { message: string }}>{failed => <CardNote icon="grid/alert" tone="bad" text={failed().message} hint={form.kind === "auto" ? text().switchKind : undefined} />}</Show>
+    </Card>
 
-    <Section head={<h3 class="section-head"><span>{text().keys}</span><span class="section-tools">
-        <Button label={text().checkKeys} variant="ghost" disabled={!saved() || !savedKeys().length || savedKeys().some(key => key.status?.state === "checking")}
-          onClick={() => void request("checkCustomKeys", { id: props.id }).catch(showFailure)} />
-      </span></h3>}>
-        <For each={form.keys} fallback={<div class="settings-row empty-row">{text().key.description}</div>}>{(key, index) => <Row class="custom-key" title={key.hint}>
-          <Show when={key.status && key.status.state !== "unchecked" && shownStatus(key.status)}>{status => <span class={`account-status ${status().state}`}
+    <Card title={text().keys} tools={
+        <Button label={text().checkKeys} look="plain" disabled={!saved() || !savedKeys().length || savedKeys().some(key => key.status?.state === "checking")}
+          onClick={() => void request("checkCustomKeys", { id: props.id }).catch(showFailure)} />}>
+        <For each={form.keys} fallback={<CardNote text={text().key.description} />}>{(key, index) => <CardRow light code="title" title={key.hint}>
+          <Show when={key.status && key.status.state !== "unchecked" && shownStatus(key.status)}>{status => <span class={`custom-status tone-${toneOf(status().state)}`}
             title={"message" in status() ? (status() as { message: string }).message : undefined}>{tr().settings.providers.page.status[status().state]}</span>}</Show>
-          <IconButton name="trash" label={text().model.remove} size={15} width={26} onClick={() => setForm("keys", keys => keys.filter((_, other) => other !== index()))} />
-        </Row>}</For>
-        <div class="settings-row custom-line">
-          <input class="text-box grow" type="password" autocomplete="off" aria-label={text().newKey} placeholder={text().newKey} value={newKey()}
-            onInput={event => setNewKey(event.currentTarget.value)} onKeyDown={event => { if (event.key === "Enter") addKey(); }} />
-          <Button label={text().addKey} icon="plus-small" disabled={!newKey().trim()} onClick={addKey} />
-        </div>
-        <Row title={text().routing.title} description={form.smartRouting ? text().routing.chats.description : text().routing.order.description}>
+          <IconButton icon="grid/trash" label={text().model.remove} onClick={() => setForm("keys", keys => keys.filter((_, other) => other !== index()))} />
+        </CardRow>}</For>
+        <CardRow wide>
+          <TextBox type="password" label={text().newKey} placeholder={text().newKey} value={newKey()} onInput={setNewKey} onEnter={addKey} />
+          <Button label={text().addKey} icon="grid/plus" disabled={!newKey().trim()} onClick={addKey} />
+        </CardRow>
+        <CardRow title={text().routing.title} description={form.smartRouting ? text().routing.chats.description : text().routing.order.description}>
           <Choice<"chats" | "order"> label={text().routing.title} options={["chats", "order"]} value={form.smartRouting ? "chats" : "order"}
             name={mode => text().routing[mode].title} onChange={mode => setForm("smartRouting", mode === "chats")} />
-        </Row>
-    </Section>
+        </CardRow>
+    </Card>
 
-    <Section head={<h3 class="section-head"><span>{text().models}</span>
-      <span class="section-search">
+    <Card title={text().models} tools={modelTools} search={
         <Show when={form.models.length}>
-          <FilterField class="compact" value={filter()} placeholder={text().searchModels} onInput={value => { setFilter(value); setShown(firstModels); }} />
-        </Show>
-      </span>{modelTools}</h3>}>
-      <For each={matched().slice(0, shown())} fallback={<div class="settings-row empty-row">{text().noModels}</div>}>{index =>
+          <FilterField value={filter()} placeholder={text().searchModels} onInput={value => { setFilter(value); setShown(firstModels); }} />
+        </Show>}>
+      <For each={matched().slice(0, shown())} fallback={<CardNote text={text().noModels} />}>{index =>
         <Show when={form.kind !== "auto"} fallback={<FoundModel model={form.models[index]} onChange={(field, value) => setForm("models", index, field, value as never)} />}>
           <ModelEditor model={form.models[index]} advanced={form.kind === "advanced"} protocol={form.protocol} editing={editing().has(index)}
             onChange={(field, value) => setForm("models", index, field, value as never)}
@@ -288,33 +275,32 @@ export function CustomProviderPage(props: { id: string; onBack: () => void }) {
         </Show>}
       </For>
       <Show when={matched().length > shown()}>
-        <div class="settings-row custom-more">
-          <span>{text().shownModels(shown(), matched().length)}</span>
-          <Button label={text().moreModels} variant="ghost" onClick={() => setShown(count => count + moreModels)} />
-        </div>
+        <CardRow light description={text().shownModels(shown(), matched().length)}>
+          <Button label={text().moreModels} look="plain" onClick={() => setShown(count => count + moreModels)} />
+        </CardRow>
       </Show>
-    </Section>
+    </Card>
 
     <Show when={form.kind === "advanced"}>
-      <Section title={text().headers}>
-        <For each={form.headers}>{([name, value], index) => <div class="settings-row custom-line">
+      <Card title={text().headers}>
+        <For each={form.headers}>{([name, value], index) => <CardRow wide>
           <TextBox label={text().headerName} value={name} width={220} onInput={next => setForm("headers", index(), 0, next)} />
-          <TextBox label={text().headerValue} value={value} class="grow" onInput={next => setForm("headers", index(), 1, next)} />
-          <IconButton name="trash" label={text().model.remove} size={15} width={26} onClick={() => setForm("headers", list => list.filter((_, other) => other !== index()))} />
-        </div>}</For>
-        <div class="settings-row custom-line">
+          <TextBox label={text().headerValue} value={value} onInput={next => setForm("headers", index(), 1, next)} />
+          <IconButton icon="grid/trash" label={text().model.remove} onClick={() => setForm("headers", list => list.filter((_, other) => other !== index()))} />
+        </CardRow>}</For>
+        <CardRow wide>
           <TextBox label={text().headerName} placeholder={text().headerName} value={header()[0]} width={220} onInput={name => setHeader([name, header()[1]])} onEnter={addHeader} />
-          <TextBox label={text().headerValue} placeholder={text().headerValue} value={header()[1]} class="grow" onInput={value => setHeader([header()[0], value])} onEnter={addHeader} />
-          <IconButton name="plus-small" label={text().addHeader} size={15} width={26} onClick={addHeader} />
-        </div>
-      </Section>
+          <TextBox label={text().headerValue} placeholder={text().headerValue} value={header()[1]} onInput={value => setHeader([header()[0], value])} onEnter={addHeader} />
+          <IconButton icon="grid/plus" label={text().addHeader} onClick={addHeader} />
+        </CardRow>
+      </Card>
     </Show>
 
-    <Show when={discard()}><ConfirmDialog title={text().discardTitle} description={text().discardNote}
-      action={text().discard} cancel={text().continueEditing} danger onConfirm={props.onBack} onClose={() => setDiscard(false)} /></Show>
+    <ConfirmDialog open={discard()} title={text().discardTitle} description={text().discardNote}
+      action={text().discard} cancel={text().continueEditing} danger onConfirm={props.onBack} onClose={() => setDiscard(false)} />
     <div class="custom-actions">
-      <Button label={tr().common.cancel} variant="ghost" onClick={props.onBack} />
-      <Press label={text().save} class="settings-button custom-save" variant="primary" disabled={!ready() || saving()} onClick={() => void save()}>{text().save}</Press>
+      <Button label={tr().common.cancel} look="plain" onClick={props.onBack} />
+      <Button look="primary" label={text().save} disabled={!ready() || saving()} onClick={() => void save()} />
     </div>
     </Show>
   </Page>;
@@ -326,13 +312,12 @@ type ModelChange = <K extends keyof CustomModel>(field: K, value: CustomModel[K]
 function FoundModel(props: { model: CustomModel; onChange: ModelChange }) {
   const text = () => tr().settings.providers.customPage.model;
   const [typing, setTyping] = createSignal(false);
-  return <Row class="custom-model" title={props.model.name} description={props.model.id}>
-    <Show when={typing()} fallback={<button type="button" class="tag custom-tag" title={props.model.context ? text().context : text().unknown}
-      onClick={() => setTyping(true)}>{showTokens(props.model.context) || "?"}</button>}>
+  return <CardRow code="description" title={props.model.name} description={props.model.id}>
+    <Show when={typing()} fallback={<Tag text={showTokens(props.model.context) || "?"} title={props.model.context ? text().context : text().unknown} onClick={() => setTyping(true)} />}>
       <TokenBox label={text().context} value={props.model.context} focus onChange={value => props.onChange("context", value)} onBlur={() => setTyping(false)} />
     </Show>
-    <Show when={props.model.images}><span class="tag">{text().images}</span></Show>
-  </Row>;
+    <Show when={props.model.images}><Tag text={text().images} /></Show>
+  </CardRow>;
 }
 
 function ModelEditor(props: {
@@ -344,31 +329,25 @@ function ModelEditor(props: {
   const limit = (field: "context" | "input" | "output", label: string) => <span class="custom-limit">
     <span>{label}</span><TokenBox label={label} value={props.model[field]} onChange={value => props.onChange(field, value)} />
   </span>;
-  return <div class="settings-row custom-model editable">
-    <Show when={props.editing} fallback={<div class="settings-row-text">
-      <span class="settings-row-title">{props.model.name || props.model.id}</span><span class="settings-row-description">{props.model.id}</span>
-    </div>}>
+  return <CardRow wide code="description" title={props.editing ? undefined : props.model.name || props.model.id} description={props.editing ? undefined : props.model.id}>
+    <Show when={props.editing}>
       <div class="custom-model-names">
-        <TextBox label={text().name} placeholder={text().name} value={props.model.name} class="grow" onInput={name => props.onChange("name", name)} />
-        <TextBox label={text().id} placeholder={text().id} value={props.model.id} class="grow" onInput={id => props.onChange("id", id)} />
+        <TextBox label={text().name} placeholder={text().name} value={props.model.name} onInput={name => props.onChange("name", name)} />
+        <TextBox label={text().id} placeholder={text().id} value={props.model.id} onInput={id => props.onChange("id", id)} />
       </div>
     </Show>
-    <div class="settings-row-control">
       <Show when={props.advanced} fallback={limit("context", text().context)}>
         <Choice<ProviderProtocol> label={page().protocol} options={protocols} value={props.model.protocol ?? props.protocol} name={protocol => page().shortProtocols[protocol]}
           onChange={protocol => props.onChange("protocol", protocol === props.protocol ? undefined : protocol)} />
         {limit("context", text().context)}{limit("input", text().input)}{limit("output", text().output)}
       </Show>
-      <button type="button" class="tag custom-tag" classList={{ off: !props.model.images }} title={text().imagesHint} aria-pressed={props.model.images}
-        onClick={() => props.onChange("images", !props.model.images)}>{text().images}</button>
-      <IconButton name={props.editing ? "check-small" : "pencil-line"} label={props.editing ? text().done : text().edit} size={15} width={26} onClick={props.onEdit} />
-      <IconButton name="trash" label={text().remove} size={15} width={26} onClick={props.onRemove} />
-    </div>
-  </div>;
+      <Tag text={text().images} title={text().imagesHint} off={!props.model.images} onClick={() => props.onChange("images", !props.model.images)} />
+      <IconButton icon={props.editing ? "grid/check" : "grid/pencil"} label={props.editing ? text().done : text().edit} onClick={props.onEdit} />
+      <IconButton icon="grid/trash" label={text().remove} onClick={props.onRemove} />
+  </CardRow>;
 }
 
 function TokenBox(props: { label: string; value: number; focus?: boolean; onChange: (value: number) => void; onBlur?: () => void }) {
-  return <input ref={input => props.focus && queueMicrotask(() => input.focus())} class="text-box custom-tokens" aria-label={props.label}
-    value={showTokens(props.value)} spellcheck={false} autocomplete="off"
-    onChange={event => props.onChange(parseTokens(event.currentTarget.value))} onBlur={() => props.onBlur?.()} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} />;
+  return <TextBox label={props.label} focus={props.focus} width={72} value={showTokens(props.value)} onChange={text => props.onChange(parseTokens(text))}
+    onLeave={props.onBlur} onEnter={() => (document.activeElement as HTMLElement).blur()} />;
 }

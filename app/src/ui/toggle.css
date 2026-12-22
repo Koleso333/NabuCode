@@ -1,0 +1,5 @@
+.toggle-mark { flex: none; width: 28px; height: 16px; padding: 2px; border-radius: var(--round-full); background: var(--outline); transition: background var(--time-slow) var(--ease); }
+.toggle-mark::before { content: ""; display: block; width: 12px; height: 12px; border-radius: var(--round-full); background: var(--text); transition: translate var(--time-slow) var(--ease), background var(--time-slow) var(--ease); }
+.toggle-mark.on { background: var(--strong); }
+.toggle-mark.on::before { translate: 12px; background: var(--chrome); }
+.toggle-button { padding: 4px; border-radius: var(--round-full); }

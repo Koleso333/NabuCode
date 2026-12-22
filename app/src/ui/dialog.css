@@ -1,0 +1,17 @@
+.dialog-back { position: fixed; inset: 0; z-index: 40; background: rgb(0 0 0 / .4); }
+/* round держит окно на целых пикселях при любой чётности размеров */
+.dialog-card { position: absolute; left: 50%; top: 50%; translate: round(-50%, 1px) round(-50%, 1px); max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); isolation: isolate; display: flex; flex-direction: column;
+  padding: 16px; border-radius: var(--round-popup); background: var(--surface); box-shadow: var(--edge-line); color: var(--tone-plain); font: var(--type-body); }
+/* Крестик: по 12px до обоих краёв угла */
+.dialog-card > .icon-only { position: absolute; top: 12px; right: 12px; }
+.dialog-card:has(> .icon-only) > h2 { padding-right: 32px; }
+.dialog-card > h2 { display: flex; align-items: center; gap: 6px; min-height: 20px; overflow-wrap: anywhere; margin: 0 0 6px; font: var(--type-title); color: var(--tone-strong); }
+.dialog-body { min-height: 0; margin: 0 -16px -16px; padding: 0 16px 16px; overflow-y: auto; scrollbar-width: none; overflow-wrap: anywhere; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; align-items: center; margin-top: 16px; }
+.dialog-body + .dialog-actions { margin-top: 32px; }
+.dialog-note { margin-right: auto; font: var(--type-small); color: var(--muted); }
+.dialog-form { display: grid; grid-template-columns: max-content 1fr; align-items: center; gap: 8px 16px; padding: 8px 0 0; font: var(--type-small); color: var(--muted); }
+.dialog-form > .select { justify-self: start; margin-left: -10px; }
+.dialog-form > .dialog-wide { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: var(--height-row); }
+.dialog-wide > .toggle-button { margin-right: -4px; }
+.dialog-wide small { display: block; font: var(--type-note); }

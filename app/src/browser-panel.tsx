@@ -1,7 +1,7 @@
 import { createMemo, createEffect, createSignal, For, on, Show } from "solid-js";
 import type { BrowserTab } from "@nabu/protocol";
 import { tr } from "./i18n";
-import { ContextMenu, Glyph, IconButton, MenuItem, Ring } from "./controls";
+import { Icon, IconButton, Menu, Spinner, Tab, TabStrip, type MenuEntry, type Point } from "./ui";
 import { showFailure } from "./errors";
 import { request } from "./server";
 import { openingBrowser, activeBrowserTab, browserTabsOf, closeBrowserTab, openBrowserTab, searchEngines, showBrowserTab } from "./browsers";
@@ -13,10 +13,9 @@ export function BrowserPanel(props: { session: string | null; width: number; bot
   const text = () => tr().browser;
   const list = () => props.session ? browserTabsOf(props.session) : [];
   const active = () => props.session ? activeBrowserTab(props.session) : undefined;
-  const [menu, setMenu] = createSignal<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = createSignal<Point>();
   const [editing, setEditing] = createSignal(false);
   let screen!: HTMLDivElement;
-  let bar!: HTMLDivElement;
   let address: HTMLInputElement | undefined;
 
   const activeId = createMemo(() => active()?.id);
@@ -24,7 +23,6 @@ export function BrowserPanel(props: { session: string | null; width: number; bot
     setEditing(false);
     if (!id) return screen.replaceChildren();
     browserView(id).show(screen);
-    bar.querySelector(".browser-tab.selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }));
 
   // The panel hides when the last tab of its chat is gone
@@ -36,7 +34,6 @@ export function BrowserPanel(props: { session: string | null; width: number; bot
   const add = () => { if (props.session) void openBrowserTab(props.session).then(edit, showFailure); };
   const close = (id: string) => { if (props.session) void closeBrowserTab(props.session, id).catch(showFailure); };
   const closeAll = (keep?: string) => {
-    setMenu(null);
     for (const item of list()) if (item.id !== keep) close(item.id);
   };
   const run = (work: (id: string) => Promise<unknown>) => { const id = active()?.id; if (id) void work(id).catch(showFailure); };
@@ -67,31 +64,31 @@ export function BrowserPanel(props: { session: string | null; width: number; bot
     handle.addEventListener("pointercancel", stop);
   }
 
+  const entries = (): MenuEntry[] => [
+    { icon: "grid/plus", label: text().newTab, run: add },
+    ...list().length > 1 ? [{ icon: "grid/close", label: text().closeOthers, run: () => closeAll(active()?.id) }] : [],
+    "separator",
+    { icon: "grid/trash", label: text().closeAll, danger: true, run: () => closeAll() },
+  ];
+  const openMenu = (button: HTMLElement) => {
+    if (menu()) return void setMenu(undefined);
+    const box = button.getBoundingClientRect();
+    setMenu({ x: box.right - 234, y: box.bottom + 4, owner: button });
+  };
+
   return <aside class="browser-panel" style={{ width: `${props.width}px`, bottom: `${props.bottom}px` }}>
     <div class="files-panel-resize" onPointerDown={resize} />
-    <div ref={bar} class="browser-row browser-tabs">
-      <div class="browser-tab-list"><For each={list()}>{item => <div class="press browser-tab" classList={{ selected: item.id === active()?.id }} role="tab" title={titleOf(item, text().newTab)}
-        aria-selected={item.id === active()?.id} onClick={() => props.session && showBrowserTab(props.session, item.id)}
-        onAuxClick={event => { if (event.button === 1) close(item.id); }}>
-        <Favicon tab={item} />
-        <span class="truncate browser-tab-title">{titleOf(item, text().newTab)}</span>
-        <button type="button" class="browser-tab-close" aria-label={text().close} title={text().close}
-          onClick={event => { event.stopPropagation(); close(item.id); }}><Glyph name="close" size={11} /></button>
-      </div>}</For></div>
-      <Show when={props.session && openingBrowser(props.session)} fallback={<Show when={props.session}><IconButton name="plus" label={text().newTab} size={17} width={23} onClick={add} /></Show>}><Ring fraction={.68} size={16} loading /></Show>
+    <div class="browser-row browser-tabs" style={{ "--tabs": list().length }}>
+      <TabStrip class="browser-tab-list" selected={activeId()}><For each={list()}>{item => <Tab id={item.id} label={titleOf(item, text().newTab)} selected={item.id === active()?.id}
+        icon={<Favicon tab={item} />} closeLabel={text().close} onClick={() => props.session && showBrowserTab(props.session, item.id)} onClose={() => close(item.id)} />}</For></TabStrip>
+      <Show when={props.session}><IconButton icon="grid/plus" label={text().newTab} disabled={openingBrowser(props.session!)} onClick={add} /></Show>
       <span class="files-panel-space" />
-      <Show when={list().length}>
-        <IconButton name="dots-vertical" label={text().more} size={15} width={23} class="browser-more" selected={!!menu()}
-          onClick={() => {
-            const box = bar.getBoundingClientRect();
-            setMenu(menu() ? null : { x: box.right - 240, y: box.bottom + 4 });
-          }} />
-      </Show>
+      <Show when={list().length}><IconButton icon="grid/dots" label={text().more} selected={!!menu()} onClick={event => openMenu(event.currentTarget)} /></Show>
     </div>
     <Show when={active()}>{tab => <div class="browser-row">
-      <IconButton name="arrow-left" label={text().back} size={16} width={25} onClick={() => run(id => request("browserHistory", { id, step: -1 }))} />
-      <IconButton name="arrow-right" label={text().forward} size={16} width={25} onClick={() => run(id => request("browserHistory", { id, step: 1 }))} />
-      <IconButton name="reload" label={text().reload} size={16} width={25} onClick={() => run(id => request("browserReload", { id }))} />
+      <IconButton icon="grid/arrow-back" label={text().back} onClick={() => run(id => request("browserHistory", { id, step: -1 }))} />
+      <IconButton icon="grid/forward" label={text().forward} onClick={() => run(id => request("browserHistory", { id, step: 1 }))} />
+      <IconButton icon="grid/reload" label={text().reload} onClick={() => run(id => request("browserReload", { id }))} />
       <Show when={editing()} fallback={<div class="browser-address" onClick={edit}><Address url={shownUrl(tab())} /></div>}>
         <input ref={address} class="browser-address browser-address-input" aria-label={text().address} value={initialAddress} spellcheck={false}
           onKeyDown={event => {
@@ -103,19 +100,15 @@ export function BrowserPanel(props: { session: string | null; width: number; bot
     </div>}</Show>
     <div ref={screen} class="browser-screens" />
     <Show when={!props.session}><div class="browser-empty">{text().noSession}</div></Show>
-    <Show when={menu()}>{at => <ContextMenu x={at().x} y={at().y} label={text().more} trigger={bar.querySelector<HTMLElement>(".browser-more")!} onClose={() => setMenu(null)}>
-      <MenuItem icon="plus" label={text().newTab} onClick={() => { setMenu(null); add(); }} />
-      <Show when={list().length > 1}><MenuItem icon="close" label={text().closeOthers} onClick={() => closeAll(active()?.id)} /></Show>
-      <MenuItem icon="trash" label={text().closeAll} onClick={() => closeAll()} />
-    </ContextMenu>}</Show>
+    <Menu at={menu()} label={text().more} entries={entries()} onClose={() => setMenu(undefined)} />
   </aside>;
 }
 
 // A site without an icon of its own gets the grey globe, as in Chrome
 function Favicon(props: { tab: BrowserTab }) {
-  return <Show when={!props.tab.loading} fallback={<span class="browser-favicon"><Ring fraction={.68} size={14} loading /></span>}>
-    <Show when={props.tab.favicon} fallback={<span class="browser-favicon browser-favicon-none"><Glyph name="globe" size={14} /></span>}>
-      <img class="browser-favicon" src={props.tab.favicon!} width={14} height={14} alt="" draggable={false} />
+  return <Show when={!props.tab.loading} fallback={<span class="browser-favicon"><Spinner on /></span>}>
+    <Show when={props.tab.favicon} fallback={<span class="browser-favicon browser-favicon-none"><Icon name="grid/globe" /></span>}>
+      <img class="browser-favicon" src={props.tab.favicon!} width={16} height={16} alt="" draggable={false} />
     </Show>
   </Show>;
 }

@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { tr } from "./i18n";
-import { ContextMenu, Glyph, IconButton, MenuItem } from "./controls";
+import { IconButton, Menu, Tab, TabStrip, type MenuEntry, type Point } from "./ui";
 import { showFailure } from "./errors";
 import { openingTerminal, activeTerminal, closeTerminal, openTerminal, setTerminalScreen, shells, showTerminal, terminalsOf } from "./terminals";
 import { terminalView } from "./terminal-view";
@@ -11,11 +11,8 @@ export function TerminalPanel(props: { directory: string; left: number; height: 
   const list = () => terminalsOf(props.directory);
   const active = () => activeTerminal(props.directory);
   // The ⋮ menu, or the shells menu of a right click on «+»
-  const [menu, setMenu] = createSignal<{ x: number; y: number; shells?: boolean } | null>(null);
-  const [edges, setEdges] = createSignal({ start: true, end: true });
+  const [menu, setMenu] = createSignal<Point & { shells?: boolean }>();
   let screen!: HTMLDivElement;
-  let tabs!: HTMLDivElement;
-  let bar!: HTMLDivElement;
 
   createEffect(on(() => props.directory, () => {
     onCleanup(() => screen.replaceChildren());
@@ -25,23 +22,13 @@ export function TerminalPanel(props: { directory: string; left: number; height: 
     const view = terminalView(id);
     view.show(screen);
     onCleanup(() => view.hide());
-    tabs.querySelector<HTMLElement>(`[data-id="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }));
 
-  // The fades show only where tabs are hidden behind the edge
-  const measure = () => setEdges({ start: tabs.scrollLeft < 1, end: tabs.scrollLeft + tabs.clientWidth > tabs.scrollWidth - 1 });
-  onMount(() => {
-    const observer = new ResizeObserver(measure);
-    observer.observe(tabs);
-    onCleanup(() => observer.disconnect());
-    setTerminalScreen(screen);
-  });
-  createEffect(on(() => list().length, () => requestAnimationFrame(measure)));
+  onMount(() => setTerminalScreen(screen));
 
   const add = (shell?: string) => void openTerminal(props.directory, shell).catch(showFailure);
   const close = (id: string) => void closeTerminal(id).catch(showFailure);
   const closeAll = (keep?: string) => {
-    setMenu(null);
     for (const item of list()) if (item.id !== keep) close(item.id);
   };
   // The panel hides when the last terminal of its project is gone, closed here or exited
@@ -58,40 +45,35 @@ export function TerminalPanel(props: { directory: string; left: number; height: 
     window.addEventListener("pointerup", stop);
   }
 
+  const entries = (): MenuEntry[] => menu()?.shells
+    ? shells().map(shell => ({ icon: "grid/terminal", label: shell.name, run: () => add(shell.id) }))
+    : [
+      { icon: "grid/plus", label: text().new, run: () => add() },
+      ...list().length > 1 ? [{ icon: "grid/close", label: text().closeOthers, run: () => closeAll(active()?.id) }] : [],
+      "separator",
+      { icon: "grid/trash", label: text().closeAll, danger: true, run: () => closeAll() },
+    ];
+  const openMenu = (button: HTMLElement) => {
+    if (menu()) return void setMenu(undefined);
+    const box = button.getBoundingClientRect();
+    setMenu({ x: box.right - 234, y: box.bottom + 4, owner: button });
+  };
+
   return <section class="terminal-panel" classList={{ "beside-sidebar": props.left > 0 }} style={{ left: `${props.left}px`, height: `${props.height}px` }}>
     <div class="terminal-resize" onPointerDown={startResize} />
-    <div ref={bar} class="terminal-bar">
-      <div class="terminal-tabs-frame" classList={{ "at-start": edges().start, "at-end": edges().end }}>
-        <div ref={tabs} class="terminal-tabs" role="tablist" onScroll={measure}>
-          <For each={list()}>{item => <div class="terminal-tab" classList={{ active: item.id === active()?.id }} role="tab" data-id={item.id}
-            aria-selected={item.id === active()?.id} onClick={() => showTerminal(props.directory, item.id)}
-            onAuxClick={event => { if (event.button === 1) close(item.id); }}>
-            <span>{text().title(item.number)}</span>
-            <button type="button" class="terminal-tab-close" aria-label={text().close} title={text().close}
-              onClick={event => { event.stopPropagation(); close(item.id); }}><Glyph name="close" size={11} /></button>
-          </div>}</For>
-        </div>
-        <span class="terminal-fade start" /><span class="terminal-fade end" />
-      </div>
+    <div class="terminal-bar">
+      <TabStrip class="terminal-tabs" selected={active()?.id}>
+        <For each={list()}>{item => <Tab id={item.id} label={text().title(item.number)} selected={item.id === active()?.id} closeLabel={text().close}
+          onClick={() => showTerminal(props.directory, item.id)} onClose={() => close(item.id)} />}</For>
+      </TabStrip>
       <Show when={openingTerminal(props.directory)}><span role="status">{tr().common.loading}</span></Show>
-      <IconButton name="plus-thin" label={text().new} size={15} width={25} class="terminal-button terminal-add" onClick={openingTerminal(props.directory) ? undefined : () => add()}
-        onContextMenu={event => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, shells: true }); }} />
+      <IconButton icon="grid/plus" label={text().new} disabled={openingTerminal(props.directory)} onClick={() => add()}
+        onMenu={event => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, shells: true }); }} />
       <span class="terminal-bar-space" />
-      <IconButton name="dots-vertical" label={text().more} size={15} width={25} class="terminal-button terminal-more" selected={!!menu() && !menu()!.shells}
-        onClick={() => {
-          const box = bar.getBoundingClientRect();
-          setMenu(menu() && !menu()!.shells ? null : { x: box.right - 240, y: box.bottom + 4 });
-        }} />
-      <IconButton name="minus" label={text().hide} size={15} width={25} class="terminal-button" onClick={props.onHide} />
+      <IconButton icon="grid/dots" label={text().more} selected={!!menu() && !menu()!.shells} onClick={event => openMenu(event.currentTarget)} />
+      <IconButton icon="grid/minus" label={text().hide} onClick={props.onHide} />
     </div>
     <div ref={screen} class="terminal-screens" />
-    <Show when={menu()?.shells ? menu() : null}>{at => <ContextMenu x={at().x} y={at().y} label={text().new} onClose={() => setMenu(null)}>
-      <For each={shells()}>{shell => <MenuItem icon="terminal" label={shell.name} onClick={() => { setMenu(null); add(shell.id); }} />}</For>
-    </ContextMenu>}</Show>
-    <Show when={menu()?.shells ? null : menu()}>{at => <ContextMenu x={at().x} y={at().y} label={text().more} trigger={bar.querySelector<HTMLElement>(".terminal-more")!} onClose={() => setMenu(null)}>
-      <MenuItem icon="plus" label={text().new} onClick={() => { setMenu(null); add(); }} />
-      <Show when={list().length > 1}><MenuItem icon="close" label={text().closeOthers} onClick={() => closeAll(active()?.id)} /></Show>
-      <MenuItem icon="trash" label={text().closeAll} onClick={() => closeAll()} />
-    </ContextMenu>}</Show>
+    <Menu at={menu()} label={text().more} entries={entries()} onClose={() => setMenu(undefined)} />
   </section>;
 }

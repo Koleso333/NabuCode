@@ -1,11 +1,12 @@
 {
   "name": "alwaysend-tauri",
   "private": true,
-  "version": "0.1.4-nightly.261220",
+  "version": "0.1.4-beta.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "check:ui": "node scripts/check-ui.mjs",
+    "build": "tsc --noEmit && npm run check:ui && vite build",
     "build:panel": "vite build --mode panel",
     "tauri": "tauri"
   },

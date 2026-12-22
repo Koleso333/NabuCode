@@ -1,0 +1,5 @@
+.meter-track { position: relative; height: 4px; border-radius: var(--round-full); background: color-mix(in srgb, var(--hover-tint) 21%, transparent); }
+.meter-taken { height: 100%; display: flex; gap: 1px; overflow: hidden; border-radius: inherit; background: var(--text); }
+.meter-taken:has(i) { background: none; }
+.meter-taken.warning { background: var(--warning); }
+.meter-mark { position: absolute; top: -2px; width: 2px; height: 8px; margin-left: -1px; border-radius: var(--round-full); background: var(--muted); }

@@ -1,0 +1,40 @@
+/* Единственное место с размерами, кеглями, скруглениями, оттенками и длительностями.
+   Остальные стили берут значения только отсюда: за этим следит scripts/check-ui.mjs */
+:root {
+  --type-tiny: 400 11px/14px var(--font-ui, Inter, sans-serif);
+  --type-note: 400 12px/16px var(--font-ui, Inter, sans-serif);
+  --type-small: 400 13px/18px var(--font-ui, Inter, sans-serif);
+  --type-body: 400 14px/20px var(--font-ui, Inter, sans-serif);
+  --type-row: 400 15px/20px var(--font-ui, Inter, sans-serif);
+  --type-name: 500 14px/20px var(--font-ui, Inter, sans-serif);
+  --type-code: 400 12px/16px var(--font-code, 'Geist Mono', Consolas, monospace);
+  --type-title: 500 16px/20px var(--font-ui, Inter, sans-serif);
+  --type-brand: 600 19px/24px var(--font-ui, Inter, sans-serif);
+
+  --round-none: 0px;
+  --round-small: 5px;
+  --round-row: 7px;
+  --round-field: 8px;
+  --round-popup: 12px;
+  --round-full: 999px;
+
+  --height-bar: 40px;
+  --height-small: 24px;
+  --height-row: 28px;
+  --height-side: 30px;
+  --height-field: 32px;
+
+  --tone-strong: var(--strong);
+  --tone-plain: var(--text);
+  --tone-dim: color-mix(in srgb, var(--text) 70%, transparent);
+
+  --surface: var(--card);
+  --edge-line: inset 0 0 0 1px var(--outline);
+  --shadow-strength: .45;
+
+  --time-fast: .1s;
+  --time-normal: .15s;
+  --time-slow: .2s;
+  --ease: cubic-bezier(.22, 1, .36, 1);
+}
+:root[data-mode="light"] { --shadow-strength: .3; }

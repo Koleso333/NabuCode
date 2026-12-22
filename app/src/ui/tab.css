@@ -1,0 +1,20 @@
+.tab-strip { position: relative; display: flex; gap: 4px; flex: 0 1 auto; min-width: 0; overflow-x: auto; overscroll-behavior: contain; scrollbar-width: none;
+  mask-image: linear-gradient(to right, transparent, black var(--fade-left, 0px), black calc(100% - var(--fade-right, 0px)), transparent); }
+.tab-strip::-webkit-scrollbar { display: none; }
+.tab { position: relative; flex: none; height: var(--height-row); container-type: inline-size; }
+.tab-face { width: 100%; height: 100%; padding: 0 28px 0 10px; gap: 6px; font: var(--type-small); color: var(--muted); }
+.tab-label { flex: 1; }
+.tab.chosen > .tab-face { color: var(--tone-strong); }
+.tab > .icon-only { position: absolute; top: 2px; right: 2px; color: var(--tone-dim); opacity: 0; transition: opacity var(--time-normal) var(--ease); }
+.tab.chosen > .icon-only, .tab:hover > .icon-only, .keyboard-focus .tab > .icon-only:focus-visible { opacity: 1; }
+/* Узкая вкладка: значок, под указателем на его месте проступает крестик.
+   Нажимается он чуть позже, чем виден: быстрый щелчок выбирает вкладку, а не закрывает её */
+@container (max-width: 56px) {
+  .tab-face { padding: 0; justify-content: center; }
+  .tab-label { display: none; }
+  .tab-face > * { transition: opacity var(--time-normal) var(--ease); }
+  .tab:hover > .tab-face > *, .keyboard-focus .tab:has(> .icon-only:focus-visible) > .tab-face > * { opacity: 0; }
+  .tab > .icon-only { left: calc(50% - 12px); right: auto; pointer-events: none; }
+  .tab:not(:hover) > .icon-only { opacity: 0; }
+  .tab:hover > .icon-only { pointer-events: auto; transition: opacity var(--time-normal) var(--ease), pointer-events var(--time-fast) var(--time-slow) allow-discrete; }
+}

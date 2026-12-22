@@ -1,5 +1,8 @@
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -9,18 +12,28 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const HEAD_LIMIT: usize = 16384;
 const CODE_LIMIT: usize = 4096;
+const FONT: &[u8] = include_bytes!("../../../app/public/fonts/inter.ttf");
+const LOGO: &[u8] = include_bytes!("../../../app/public/logo.png");
+
+/// Theme colours for the page the browser lands on; without them it follows the system's light or dark.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageColors {
+    pub background: String,
+    pub text: String,
+}
 
 /// A local page the browser is sent back to after an OAuth sign-in.
 pub struct Callback {
     listeners: Vec<TcpListener>,
     path: &'static str,
+    colors: Option<PageColors>,
     pub redirect: String,
     pub port: u16,
 }
 
 impl Callback {
     /// Binds 127.0.0.1 and, when free, ::1 on the same port: browsers resolve localhost to either.
-    pub async fn bind(ports: &[u16], path: &'static str) -> std::io::Result<Self> {
+    pub async fn bind(ports: &[u16], path: &'static str, colors: Option<PageColors>) -> std::io::Result<Self> {
         let mut last = None;
         for &port in ports {
             match TcpListener::bind(("127.0.0.1", port)).await {
@@ -32,6 +45,7 @@ impl Callback {
                     return Ok(Self {
                         listeners,
                         path,
+                        colors,
                         redirect,
                         port,
                     });
@@ -46,8 +60,9 @@ impl Callback {
     pub async fn code(self, state: String) -> Result<String, String> {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut tasks = JoinSet::new();
+        let pages = Arc::new(Pages::new(self.colors.as_ref()));
         for listener in self.listeners {
-            tasks.spawn(receive(listener, self.path, state.clone(), tx.clone()));
+            tasks.spawn(receive(listener, self.path, state.clone(), pages.clone(), tx.clone()));
         }
         drop(tx);
         let result = tokio::time::timeout(TIMEOUT, rx.recv()).await;
@@ -63,6 +78,7 @@ async fn receive(
     listener: TcpListener,
     path: &'static str,
     state: String,
+    pages: Arc<Pages>,
     tx: mpsc::UnboundedSender<Result<String, String>>,
 ) {
     let mut connections = JoinSet::new();
@@ -70,9 +86,9 @@ async fn receive(
         tokio::select! {
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { break };
-                let state = state.clone();
+                let (state, pages) = (state.clone(), pages.clone());
                 // Idle browser preconnects must not block the redirect or outlive this listener.
-                connections.spawn(async move { answer(stream, path, &state).await });
+                connections.spawn(async move { answer(stream, path, &state, &pages).await });
             }
             Some(result) = connections.join_next(), if !connections.is_empty() => {
                 if let Ok(Some(result)) = result {
@@ -94,29 +110,16 @@ enum Reply {
     Code(String),
 }
 
-async fn answer(mut stream: TcpStream, path: &str, state: &str) -> Option<Result<String, String>> {
+async fn answer(mut stream: TcpStream, path: &str, state: &str, pages: &Pages) -> Option<Result<String, String>> {
     let reply = match read_head(&mut stream).await {
         Some(head) => validate(&head, path, state),
         None => Reply::Invalid,
     };
-    let (status, message) = match &reply {
+    let (status, html) = match &reply {
         Reply::NotFound => ("404 Not Found", ""),
-        Reply::Invalid => ("400 Bad Request", "Invalid sign-in callback."),
-        Reply::Refused => (
-            "400 Bad Request",
-            "Sign-in was refused. You can close this tab and return to NabuCode.",
-        ),
-        Reply::Code(_) => (
-            "200 OK",
-            "Signed in. You can close this tab and return to NabuCode.",
-        ),
-    };
-    let html = if message.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<html><body style='font-family:system-ui;padding:40px;text-align:center'><h2>{message}</h2></body></html>"
-        )
+        Reply::Invalid => ("400 Bad Request", "<html><body>Invalid sign-in callback.</body></html>"),
+        Reply::Refused => ("400 Bad Request", pages.refused.as_str()),
+        Reply::Code(_) => ("200 OK", pages.signed_in.as_str()),
     };
     let response = format!(
         "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{html}",
@@ -129,6 +132,48 @@ async fn answer(mut stream: TcpStream, path: &str, state: &str) -> Option<Result
         Reply::Refused => Some(Err("the sign-in was refused".into())),
         Reply::NotFound | Reply::Invalid => None,
     }
+}
+
+struct Pages {
+    signed_in: String,
+    refused: String,
+}
+
+impl Pages {
+    fn new(colors: Option<&PageColors>) -> Self {
+        Self {
+            signed_in: page("Успешная авторизация!", colors),
+            refused: page("Вход отклонён", colors),
+        }
+    }
+}
+
+fn page(title: &str, colors: Option<&PageColors>) -> String {
+    static ASSETS: OnceLock<(String, String)> = OnceLock::new();
+    let (font, logo) = ASSETS.get_or_init(|| (STANDARD.encode(FONT), STANDARD.encode(LOGO)));
+    let theme = colors
+        .and_then(|c| Some(format!(":root{{--bg:{};--text:{}}}", hex(&c.background)?, hex(&c.text)?)))
+        .unwrap_or_default();
+    format!(
+        r#"<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>NabuCode</title><style>
+@font-face{{font-family:Inter;src:url(data:font/ttf;base64,{font}) format("truetype");font-weight:100 900}}
+:root{{--bg:#151515;--text:#ededed}}
+@media (prefers-color-scheme:light){{:root{{--bg:#fcfcfc;--text:#171717}}}}
+{theme}
+html,body{{height:100%;margin:0}}
+body{{display:grid;place-items:center;background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}}
+main{{display:flex;flex-direction:column;align-items:center;text-align:center}}
+.logo{{width:77px;height:77px;margin-bottom:28px;background:var(--text);-webkit-mask:url(data:image/png;base64,{logo}) center/contain no-repeat;mask:url(data:image/png;base64,{logo}) center/contain no-repeat}}
+h1{{margin:0;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.01em}}
+p{{margin:8px 0 0;font-size:15px;line-height:20px;font-weight:500;opacity:.5}}
+</style></head><body><main><div class="logo"></div><h1>{title}</h1><p>Вы можете закрыть эту вкладку</p></main></body></html>"#
+    )
+}
+
+/// Only `#rgb` to `#rrggbbaa`: the colour goes straight into the page's CSS.
+fn hex(color: &str) -> Option<&str> {
+    let digits = color.strip_prefix('#')?;
+    (matches!(digits.len(), 3 | 4 | 6 | 8) && digits.bytes().all(|b| b.is_ascii_hexdigit())).then_some(color)
 }
 
 async fn read_head(stream: &mut TcpStream) -> Option<Vec<u8>> {
@@ -446,6 +491,15 @@ mod tests {
     }
 
     #[test]
+    fn page_takes_only_hex_theme_colors() {
+        let colors = |background: &str| PageColors { background: background.into(), text: "#EDEDED".into() };
+        assert!(page("t", Some(&colors("#151515"))).contains(":root{--bg:#151515;--text:#EDEDED}"));
+        for bad in ["red", "#12", "#1234567", "#15151g", "#151515}body{x:y"] {
+            assert!(!page("t", Some(&colors(bad))).contains("--text:#EDEDED"), "{bad}");
+        }
+    }
+
+    #[test]
     fn percent_decoding_is_strict() {
         assert_eq!(percent_decode("a+b%2Bc"), Some("a b+c".into()));
         for value in ["%", "%0", "%GG", "%+1", "%FF", "%C3%28"] {
@@ -455,7 +509,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_callbacks_and_unknown_paths_do_not_end_login() {
-        let callback = Callback::bind(&[0], PATH).await.unwrap();
+        let callback = Callback::bind(&[0], PATH, None).await.unwrap();
         assert_eq!(
             callback.redirect,
             format!("http://localhost:{}{PATH}", callback.port)
@@ -527,7 +581,7 @@ mod tests {
 
     #[tokio::test]
     async fn incomplete_and_oversized_heads_do_not_end_login() {
-        let callback = Callback::bind(&[0], PATH).await.unwrap();
+        let callback = Callback::bind(&[0], PATH, None).await.unwrap();
         let address = callback.listeners[0].local_addr().unwrap();
         let login = tokio::spawn(callback.code(STATE.into()));
         let incomplete = "GET /auth-callback?state=expected-state&code=ok HTTP/1.1\r\n";
@@ -561,7 +615,7 @@ mod tests {
 
     #[tokio::test]
     async fn oauth_error_is_fixed_and_never_reflected() {
-        let callback = Callback::bind(&[0], PATH).await.unwrap();
+        let callback = Callback::bind(&[0], PATH, None).await.unwrap();
         let address = callback.listeners[0].local_addr().unwrap();
         let login = tokio::spawn(callback.code(STATE.into()));
         let request = head(
@@ -584,7 +638,7 @@ mod tests {
     #[tokio::test]
     async fn completion_and_cancellation_close_all_preconnect_workers() {
         for outcome in ["code=ok", "error=access_denied", "cancel"] {
-            let callback = Callback::bind(&[0], PATH).await.unwrap();
+            let callback = Callback::bind(&[0], PATH, None).await.unwrap();
             let addresses: Vec<_> = callback
                 .listeners
                 .iter()
@@ -643,7 +697,7 @@ mod tests {
             "/callback",
             "/auth-callback",
         ] {
-            let callback = Callback::bind(&[0], path).await.unwrap();
+            let callback = Callback::bind(&[0], path, None).await.unwrap();
             let address = callback.listeners[0].local_addr().unwrap();
             assert_eq!(
                 callback.redirect,

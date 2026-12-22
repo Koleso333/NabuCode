@@ -1,0 +1,4 @@
+.skill-logo { display: block; width: 20px; height: 20px; }
+/* Две строки начала скилла, дальше текст тает */
+.skill-preview { display: block; margin-top: 4px; padding: 6px 8px; border-radius: var(--round-small); background: var(--hover); font: var(--type-note); color: var(--muted); }
+.skill-preview > span { display: block; max-height: 32px; overflow: hidden; mask-image: linear-gradient(to bottom, black 40%, transparent); }

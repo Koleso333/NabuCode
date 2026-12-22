@@ -1,6 +1,6 @@
 import { createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
 import { createStore } from "solid-js/store";
-import { Glyph, Press } from "../controls";
+import { Button, Icon, Pressable } from "../ui";
 import { tr } from "../i18n";
 import { answerAsk, dismissAsk } from "./actions";
 import { chats, type PendingAsk } from "./model";
@@ -67,8 +67,8 @@ export function QuestionDock(props: { chatId: string; ask: PendingAsk; onHeight:
       <span class="question-progress-text">{tr().chat.question.progress(index() + 1, props.ask.questions.length)}</span>
       <div class="question-progress">
         <Index each={props.ask.questions}>{(_, at) =>
-          <button type="button" class="question-segment" classList={{ active: at === index(), answered: answerOf(at).length > 0 }}
-            aria-label={`${tr().chat.tool.ask} ${at + 1}`} onClick={() => setIndex(at)} />}</Index>
+          <Pressable class={`question-segment${at === index() ? " active" : ""}${answerOf(at).length ? " answered" : ""}`}
+            label={`${tr().chat.tool.ask} ${at + 1}`} onClick={() => setIndex(at)}><i /></Pressable>}</Index>
       </div>
     </div>
     <div class="question-body"><div class="question-text">{question().question}</div>
@@ -76,22 +76,20 @@ export function QuestionDock(props: { chatId: string; ask: PendingAsk; onHeight:
     <div class="question-options">
       <For each={question().options}>{option => {
         const chosen = () => picked[index()].includes(option.label);
-        return <button type="button" class="question-option" classList={{ picked: chosen() }} onClick={() => pick(option.label)}>
-          <span class="question-box" classList={{ radio: !question().multiple, picked: chosen() }}><Show when={chosen() && question().multiple}><Glyph name="check" size={12} /></Show></span>
+        return <Pressable label={option.label} class={chosen() ? "question-option picked" : "question-option"} onClick={() => pick(option.label)}>
+          <span class="question-box" classList={{ radio: !question().multiple, picked: chosen() }}><Show when={chosen() && question().multiple}><Icon name="grid/check" size={12} /></Show></span>
           <span class="question-option-main"><span class="question-label">{option.label}</span><span class="question-description">{option.description}</span></span>
-        </button>;
+        </Pressable>;
       }}</For>
       <input class="question-custom" placeholder={tr().chat.question.custom} value={custom[index()]} onInput={event => type(event.currentTarget.value)}
         onKeyDown={event => { if (event.key === "Enter" && !event.isComposing) next(); }} />
     </div>
     </div>
     <div class="question-footer">
-      <Press label={tr().chat.question.dismiss} class="question-button" onClick={() => dismissAsk(props.chatId)}>{tr().chat.question.dismiss}</Press>
+      <Button look="plain" label={tr().chat.question.dismiss} onClick={() => dismissAsk(props.chatId)} />
       <div class="question-actions">
-        <Show when={index() > 0}><Press label={tr().chat.question.back} class="question-button" onClick={() => setIndex(index() - 1)}>{tr().chat.question.back}</Press></Show>
-        <Press label={last() ? tr().chat.question.submit : tr().chat.question.next} class="question-button" variant="primary" onClick={next} disabled={answerOf(index()).length === 0}>
-          {last() ? tr().chat.question.submit : tr().chat.question.next}
-        </Press>
+        <Show when={index() > 0}><Button look="plain" label={tr().chat.question.back} onClick={() => setIndex(index() - 1)} /></Show>
+        <Button look="primary" label={last() ? tr().chat.question.submit : tr().chat.question.next} onClick={next} disabled={answerOf(index()).length === 0} />
       </div>
     </div>
   </div>;

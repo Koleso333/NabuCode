@@ -1,0 +1,5 @@
+.select { flex: 0 1 auto; min-width: 0; display: flex; }
+.select-button { flex: 0 1 auto; height: var(--height-row); padding: 0 8px 0 10px; gap: 6px; font: var(--type-body); color: var(--tone-strong); }
+.select-text { min-width: 0; display: flex; }
+.select-button > .icon:last-child { color: var(--tone-dim); rotate: 0deg; transition: rotate var(--time-slow) var(--ease); }
+.select-button[aria-expanded="true"] > .icon:last-child { rotate: 180deg; }

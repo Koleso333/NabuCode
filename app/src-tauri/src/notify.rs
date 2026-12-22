@@ -27,10 +27,10 @@ pub fn register(app: &AppHandle) {
     }
 }
 
-/// Only while the window is in the background; the click opens the chat
+/// Skipped only while the window is in front with that chat on screen; the click opens the chat
 #[tauri::command]
-pub fn notify(window: WebviewWindow, toasts: tauri::State<Toasts>, title: String, body: String, session: String) -> Result<(), String> {
-    if window.is_focused().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
+pub fn notify(window: WebviewWindow, toasts: tauri::State<Toasts>, title: String, body: String, session: String, watching: bool) -> Result<(), String> {
+    if watching && window.is_focused().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
         return Ok(());
     }
     #[cfg(windows)]

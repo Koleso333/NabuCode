@@ -63,16 +63,9 @@ export function createFolds<T extends { key: string }>(items: () => T[]) {
   return list;
 }
 
-// Слот высотой height·weight: содержимое сжато по высоте к верху слота
-export function Fold(props: { height: number; weight: number; leaving: boolean; children: JSX.Element }) {
-  let inner!: HTMLDivElement;
-  createEffect(() => {
-    const weight = props.weight;
-    inner.style.transform = weight < 1 ? `scaleY(${weight})` : "";
-  });
-  return (
-    <div class="fold" classList={{ leaving: props.leaving }} style={{ height: `${props.height * props.weight}px`, opacity: props.weight < 1 ? props.weight : undefined }}>
-      <div ref={inner} class="fold-inner" style={{ height: `${props.height}px` }}>{props.children}</div>
-    </div>
-  );
+// Слот высотой size: содержимое полной высоты height сжато по высоте к верху слота
+export function Fold(props: { height: number; size: number; leaving: boolean; children: JSX.Element }) {
+  return <div class="fold" classList={{ leaving: props.leaving }} style={{ height: `${props.size}px`, opacity: props.size < props.height ? props.size / props.height : undefined }}>
+    <div class="fold-inner" style={{ height: `${props.height}px`, transform: props.size < props.height ? `scaleY(${props.size / props.height})` : undefined }}>{props.children}</div>
+  </div>;
 }

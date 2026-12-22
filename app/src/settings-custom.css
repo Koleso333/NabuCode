@@ -1,0 +1,4 @@
+.custom-status { flex: none; font: var(--type-small); }
+.custom-model-names { flex: 1 1 320px; min-width: 0; display: flex; gap: 8px; }
+.custom-limit { flex: none; display: flex; align-items: center; gap: 6px; font: var(--type-note); color: var(--muted); }
+.custom-actions { display: flex; justify-content: flex-end; gap: 8px; }

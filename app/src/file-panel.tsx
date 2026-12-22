@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show } from "solid-js";
 import type { FileEntry, GitChange } from "@nabu/protocol";
-import { ContextMenu, Glyph, IconButton, MenuItem, Press, Ring } from "./controls";
+import { Button, Icon, IconButton, Label, Menu, Pressable, Spinner, type MenuEntry, type Point } from "./ui";
 import { VirtualList } from "./virtual-list";
 import { tr } from "./i18n";
 import { iconOf } from "./attachments";
@@ -26,7 +26,7 @@ const fileName = (path: string) => path.split("/").at(-1)!;
 const folderOf = (path: string) => path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
 /** Diff lines an inline card shows; the expanded view has all of them. */
 const CARD_LINES = 200;
-const ROW_HEIGHT = 23;
+const ROW_HEIGHT = 28;
 
 /** A line of the flattened tree: an entry, or the note in an open empty folder. */
 type TreeRow = { path: string; depth: number; dim: boolean; entry?: FileEntry };
@@ -53,8 +53,8 @@ export function FilePanel(props: {
   const text = () => tr().files;
   const [selectedSource, setSource] = createSignal<ChangesSource>("git");
   const source = () => props.sessionId ? selectedSource() : "git";
-  const [menu, setMenu] = createSignal<{ x: number; y: number; path: string; dir?: boolean; deleted?: boolean } | null>(null);
-  const [more, setMore] = createSignal<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = createSignal<Point & { path: string; dir?: boolean; deleted?: boolean }>();
+  const [more, setMore] = createSignal<Point>();
   // Paths, so a card stays open when git reports the file again
   const [expanded, setExpanded] = createSignal(new Set<string>());
   let list!: HTMLDivElement;
@@ -131,8 +131,20 @@ export function FilePanel(props: {
     event.preventDefault();
     setMenu({ x: event.clientX, y: event.clientY, path, dir, deleted });
   };
-  // The action reads the menu's target, so it runs before the menu closes
-  const act = (action: () => unknown) => { const done = new Promise(resolve => resolve(action())); setMenu(null); void done.catch(() => {}); };
+  const menuEntries = (): MenuEntry[] => {
+    const target = menu();
+    if (!target) return [];
+    const entry = (icon: string, label: string, action: () => Promise<unknown>) => ({ icon, label, run: () => void action().catch(() => {}) });
+    return [
+      ...localServer() && !target.deleted ? [
+        ...target.dir ? [] : [entry("grid/open", text().open, async () => openInEditor(full(target.path)))],
+        entry("explorer", text().reveal, async () => revealInExplorer(full(target.path))),
+        "separator" as const,
+      ] : [],
+      entry("grid/copy", text().copyPath, () => navigator.clipboard.writeText(full(target.path))),
+      entry("grid/copy", text().copyRelative, () => navigator.clipboard.writeText(nativePath(props.directory, target.path))),
+    ];
+  };
 
   function resize(event: PointerEvent) {
     event.preventDefault();
@@ -154,14 +166,14 @@ export function FilePanel(props: {
     const change = () => changeOf().get(path);
     const color = () => dim ? "var(--muted)" : change() ? statusColor[change()!.status] : undefined;
     const nameColor = () => color() ?? (entry.dir && changedFolder(path) ? "var(--strong)" : undefined);
-    return <Press label={entry.name} class="file-row" style={{ "padding-left": `${6 + depth * 14}px` }}
-      onClick={() => entry.dir ? void toggleFolder(props.directory, path) : open(path)} onContextMenu={event => showMenu(event, path, entry.dir)}>
-      <span class="file-chevron"><Show when={entry.dir}><Glyph name={opened() ? "chevron-down" : "chevron-right"} size={16} /></Show></span>
-      <Glyph name={entry.dir ? "folder" : iconOf(entry.name, "")} size={16} color={color()} />
+    return <Pressable label={entry.name} class="file-row" style={{ "padding-left": `${6 + depth * 14}px` }}
+      onClick={() => entry.dir ? void toggleFolder(props.directory, path) : open(path)} onMenu={event => showMenu(event, path, entry.dir)}>
+      <span class="file-chevron" classList={{ closed: !opened() }}><Show when={entry.dir}><Icon name="grid/chevron" /></Show></span>
+      <span class="file-icon" style={{ color: color() }}><Icon name={entry.dir ? "grid/folder" : iconOf(entry.name, "")} /></span>
       <span class="file-name truncate" style={{ color: nameColor() }}>{entry.name}</span>
       <Show when={!dim && change()}><span class="file-status" style={{ color: color() }}>{change()!.status}</span></Show>
       <Show when={!dim && entry.dir && changedFolder(path)}><span class="file-dot" /></Show>
-    </Press>;
+    </Pressable>;
   }
 
   function ChangeRow(row: { change: Change }) {
@@ -174,18 +186,17 @@ export function FilePanel(props: {
       }));
     const color = () => statusColor[row.change.status];
     return <>
-      <Press label={row.change.path} class="file-row change-row" selected={open()} onClick={toggle}
-        onContextMenu={event => showMenu(event, row.change.path, false, row.change.status === "D")}>
-        <Glyph name={iconOf(row.change.path, "")} size={16} color={color()} />
+      <Pressable label={row.change.path} class="file-row change-row" selected={open()} onClick={toggle}
+        onMenu={event => showMenu(event, row.change.path, false, row.change.status === "D")}>
+        <span class="file-icon" style={{ color: color() }}><Icon name={iconOf(row.change.path, "")} /></span>
         <span class="file-name truncate"><span style={{ color: color(), "text-decoration": row.change.status === "D" ? "line-through" : undefined }}>{fileName(row.change.path)}</span> <span class="file-folder">{nativePath(props.directory, folderOf(row.change.path))}</span></span>
         <DiffCounts additions={row.change.additions} deletions={row.change.deletions} />
-      </Press>
-      <Show when={open() && patch.loading}><div class="diff-card file-loading"><Ring fraction={.68} size={16} loading /></div></Show>
+      </Pressable>
+      <Show when={open() && patch.loading}><div class="diff-card file-loading"><Spinner on /></div></Show>
       <Show when={open() && !patch.loading && patch() !== undefined}>
         <div class="diff-card">
           <Show when={patch()!.includes("@@")} fallback={<div class="diff-card-empty">{patch()!.includes("rename from ") ? patch()!.split("\n").filter(line => line.startsWith("rename ")).join(" → ") : text().binary}</div>}><Diff patch={patch()!} path={row.change.path} limit={CARD_LINES} /></Show>
-          <IconButton name="expand" label={text().expand} size={15} width={23} class="diff-card-expand"
-            onClick={() => props.onExpand({ path: row.change.path, patch: patch()!, change: row.change })} />
+          <span class="diff-card-expand"><IconButton size="small" icon="grid/expand" label={text().expand} onClick={() => props.onExpand({ path: row.change.path, patch: patch()!, change: row.change })} /></span>
         </div>
       </Show>
     </>;
@@ -194,33 +205,36 @@ export function FilePanel(props: {
   return <aside class="files-panel" classList={{ "beside-browser": props.right > 0 }} style={{ width: `${props.width}px`, bottom: `${props.bottom}px`, right: `${props.right}px` }}>
     <div class="files-panel-resize" onPointerDown={resize} />
     <div class="files-panel-head">
-      <Press label={text().changes} class="file-tab" selected={props.tab === "changes"} onClick={() => props.onTab("changes")}>
-        <span class="truncate">{text().changes}</span>
-        <Show when={gitChanges().length}><span class="file-tab-count">{gitChanges().length}</span></Show>
-      </Press>
-      <Press label={text().all} class="file-tab" selected={props.tab === "files"} onClick={() => props.onTab("files")}>
-        <span class="truncate">{text().all}</span>
-      </Press>
+      <Pressable label={text().changes} class="file-tab" selected={props.tab === "changes"} onClick={() => props.onTab("changes")}>
+        <Label text={text().changes} />
+        <Show when={gitChanges().length}><Label class="file-tab-count" text={String(gitChanges().length)} /></Show>
+      </Pressable>
+      <Pressable label={text().all} class="file-tab" selected={props.tab === "files"} onClick={() => props.onTab("files")}>
+        <Label text={text().all} />
+      </Pressable>
       <span class="files-panel-space" />
       <Show when={props.tab === "files"}>
-        <IconButton name="explorer" label={tr().window.openProjectFolder} size={15} width={23} onClick={props.onOpenFolder} />
-        <IconButton name="dots-vertical" label={text().more} size={15} width={23} selected={!!more()}
-          onClick={() => { const box = list.getBoundingClientRect(); setMore({ x: box.right - 4, y: box.top }); }} />
+        <IconButton icon="explorer" label={tr().window.openProjectFolder} onClick={props.onOpenFolder} />
+        <IconButton icon="grid/dots" label={text().more} selected={!!more()} onClick={event => {
+          if (more()) return void setMore(undefined);
+          const box = event.currentTarget.getBoundingClientRect();
+          setMore({ x: box.right - 234, y: box.bottom + 4, owner: event.currentTarget });
+        }} />
       </Show>
     </div>
     <Show when={props.tab === "changes" && props.sessionId}>
       <div class="file-switch">
-        <Press label={text().git} selected={source() === "git"} onClick={() => setSource("git")}>{text().git}</Press>
-        <Press label={text().session} selected={source() === "session"} onClick={() => setSource("session")}>{text().session}</Press>
+        <Pressable label={text().git} class="file-choice" selected={source() === "git"} onClick={() => setSource("git")}>{text().git}</Pressable>
+        <Pressable label={text().session} class="file-choice" selected={source() === "session"} onClick={() => setSource("session")}>{text().session}</Pressable>
       </div>
     </Show>
     <div class="file-list-frame">
       <div ref={list} class="files-scroller">
         <Show when={!failure()} fallback={<div class="file-error" role="alert">
           <span>{failure()}</span>
-          <Press class="settings-button" label={tr().server.retry} onClick={retry}>{tr().server.retry}</Press>
+          <Button label={tr().server.retry} onClick={retry} />
         </div>}>
-        <Show when={!loading()} fallback={<div class="file-loading"><Ring fraction={.68} size={16} loading /></div>}>
+        <Show when={!loading()} fallback={<div class="file-loading"><Spinner on /></div>}>
           <Show when={props.tab === "files"}>
             <Show when={treeRows().length} fallback={<div class="file-empty centered">{text().empty}</div>}>
               <VirtualList items={treeRows()} key={row => row.path} rowHeight={ROW_HEIGHT} scroller={() => list}>{row => <TreeLine row={row} />}</VirtualList>
@@ -236,18 +250,8 @@ export function FilePanel(props: {
       </div>
       <Scrollbar target={() => list} class="file-scroll" />
     </div>
-    <Show when={menu()}>{target => <ContextMenu x={target().x} y={target().y} label={target().path} onClose={() => setMenu(null)}>
-      <Show when={localServer() && !target().deleted}>
-        <Show when={!target().dir}><MenuItem icon="open-out" label={text().open} onClick={() => act(() => openInEditor(full(target().path)))} /></Show>
-        <MenuItem icon="explorer" label={text().reveal} onClick={() => act(() => revealInExplorer(full(target().path)))} />
-        <div class="context-menu-separator" role="separator" />
-      </Show>
-      <MenuItem icon="copy" label={text().copyPath} onClick={() => act(() => navigator.clipboard.writeText(full(target().path)))} />
-      <MenuItem icon="copy" label={text().copyRelative} onClick={() => act(() => navigator.clipboard.writeText(nativePath(props.directory, target().path)))} />
-    </ContextMenu>}</Show>
-    <Show when={more()}>{position => <ContextMenu x={position().x - 234} y={position().y} label={text().more} onClose={() => setMore(null)}>
-      <MenuItem icon="minus" label={text().collapseAll} onClick={() => { setMore(null); collapseAll(props.directory); }} />
-    </ContextMenu>}</Show>
+    <Menu at={menu()} label={menu()?.path ?? ""} entries={menuEntries()} onClose={() => setMenu(undefined)} />
+    <Menu at={more()} label={text().more} entries={[{ icon: "grid/minus", label: text().collapseAll, run: () => collapseAll(props.directory) }]} onClose={() => setMore(undefined)} />
   </aside>;
 }
 
@@ -256,12 +260,12 @@ export function DiffView(props: { diff: OpenedDiff; directory: string; onClose: 
   const color = () => statusColor[props.diff.change.status];
   return <section class="diff-view">
     <div class="diff-view-head">
-      <Glyph name={iconOf(props.diff.path, "")} size={16} color={color()} />
+      <span class="file-icon" style={{ color: color() }}><Icon name={iconOf(props.diff.path, "")} /></span>
       <span class="diff-view-name">{fileName(props.diff.path)}</span>
       <span class="file-folder">{nativePath(props.directory, folderOf(props.diff.path))}</span>
       <DiffCounts additions={props.diff.change.additions} deletions={props.diff.change.deletions} />
       <span class="files-panel-space" />
-      <IconButton name="close" label={tr().files.close} size={15} width={25} class="diff-view-close" onClick={props.onClose} />
+      <IconButton icon="grid/close" label={tr().files.close} onClick={props.onClose} />
     </div>
     <div class="diff-view-body"><Diff patch={props.diff.patch} path={props.diff.path} /></div>
   </section>;

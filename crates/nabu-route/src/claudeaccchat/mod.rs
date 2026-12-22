@@ -532,6 +532,13 @@ impl Accounts {
         }
     }
 
+    pub async fn check_account(&self, email: &str, id: Option<&str>) {
+        let key = self.entries.lock().unwrap().iter().find(|e| id.map_or_else(|| e.email == email, |id| e.key == id)).map(|e| e.key.clone());
+        if let Some(key) = key {
+            self.check(true, Some(&key)).await;
+        }
+    }
+
     pub async fn check_all(&self) {
         self.check(true, None).await;
     }
@@ -749,6 +756,7 @@ impl Accounts {
             crate::accounts_file::new_key()
         )));
         Ok(Route {
+            core: None,
             endpoint: ClaudeAccChat::endpoint().with_plugin(entry.plugin.clone()),
             options,
             account: Some(entry.key.clone()),

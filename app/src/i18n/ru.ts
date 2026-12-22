@@ -47,6 +47,8 @@ export const ru = {
     settings: "Настройки",
     projects: "Проекты",
     recent: "Последние",
+    newChatIn: (name: string) => `Новый чат в ${name}`,
+    moreChats: "Ещё чаты",
     addProject: "Добавить проект",
   },
   chatMenu: {
@@ -62,6 +64,7 @@ export const ru = {
     remove: "Убрать из списка",
   },
   composer: {
+    noProject: "Без проекта",
     project: (name: string) => `Проект: ${name}`,
     branch: (name: string) => `Ветка: ${name}`,
     model: (name: string) => `Модель: ${name}`,
@@ -469,6 +472,7 @@ export const ru = {
         importAuth: { title: "Вход через auth.json", description: "Файл входа Codex CLI с этого компьютера" },
         chooseFile: "Выбрать файл",
         code: { title: "Код из браузера", placeholder: "Вставьте код, который Claude показал после входа", connect: "Подключить" },
+        popup: { title: (name: string) => `Вход · ${name}`, preparing: "Подготовка входа…", copy: "Скопировать ссылку", open: "Открыть в браузере" },
         addKey: "Добавить ключ",
         keyPlaceholder: "API-ключ",
         add: "Добавить",
@@ -486,6 +490,7 @@ export const ru = {
         removeAll: "Удалить все",
         removeAllConfirm: "Нажмите ещё раз",
         removeAccount: "Удалить",
+        checkAccount: "Проверить",
         details: "Подробнее об аккаунте",
         tier: "Тариф",
         creditLimit: "Лимит кредитов",

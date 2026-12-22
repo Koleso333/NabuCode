@@ -210,7 +210,7 @@ impl CustomProviders {
         if protocol == ProviderProtocol::AnthropicMessages {
             options.encode.default_max_tokens = Some(if entry.output > 0 { entry.output } else { ANTHROPIC_MAX_TOKENS });
         }
-        Ok(Route { endpoint, options, account: None })
+        Ok(Route { core: None, endpoint, options, account: None })
     }
 
     /// Finds what the address serves; `known` fills limits the provider doesn't tell.

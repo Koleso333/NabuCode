@@ -1,0 +1,19 @@
+.field { flex: 1; min-width: 0; height: var(--height-field); display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: var(--round-field); background: var(--search); box-shadow: var(--edge-line); cursor: text; }
+.field > .icon { color: var(--tone-dim); }
+.field > input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; color: var(--tone-strong); font: var(--type-row); }
+.field > input::placeholder { color: var(--muted); opacity: 1; }
+.row-field { display: block; width: 100%; height: var(--height-side); margin: 0 0 2px; padding: 0 10px; border: 0; outline: 0; border-radius: var(--round-row); background: var(--search); box-shadow: var(--edge-line);
+  color: var(--tone-strong); font: var(--type-body); }
+.row-field.indent { padding-left: 34px; }
+.field-clear { flex: none; margin-right: -6px; opacity: 0; transition: opacity var(--time-normal) var(--ease); }
+.field-clear.shown { opacity: 1; }
+.card-search > .field { height: var(--height-row); border-radius: var(--round-row); }
+.card-search > .field > input { font: var(--type-small); }
+.card-search .field-clear { margin-right: -8px; }
+
+.text-box { flex: 1; min-width: 0; width: 100%; height: var(--height-row); padding: 0 10px; border: 0; outline: 0; border-radius: var(--round-row); background: var(--input); color: var(--tone-strong); font: var(--type-small);
+  box-shadow: inset 0 0 0 1px var(--input-outline); transition: box-shadow var(--time-normal) var(--ease); appearance: textfield; }
+.text-box:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--muted) 50%, var(--input-outline)); }
+.text-box:focus { box-shadow: inset 0 0 0 1px var(--muted); }
+.text-box::placeholder { color: var(--muted); opacity: 1; }
+.text-box::-webkit-inner-spin-button { display: none; }

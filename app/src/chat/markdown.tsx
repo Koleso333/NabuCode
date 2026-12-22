@@ -2,7 +2,21 @@ import { createMemo, createRenderEffect, createSignal, For } from "solid-js";
 import { Marked, type Token, type Tokens } from "marked";
 import { escapeHtml, highlight, isLoaded, languageOf } from "./highlight";
 import { copyText } from "./copy";
+import { attachHover } from "../ui/hover";
+import { iconMarkup } from "../ui/icon";
 
+
+const copyIcons = ["copy", "check"].map(name => `<span class="icon ${name}">${iconMarkup(`grid/${name}`)}</span>`).join("");
+
+// Код приходит разметкой: подсветка вешается, когда указатель впервые заходит на кнопку
+const lit = new WeakSet<Element>();
+function lightCopy(event: PointerEvent) {
+  const button = (event.target as HTMLElement).closest<HTMLElement>(".md-copy");
+  if (!button || lit.has(button)) return;
+  lit.add(button);
+  attachHover(button);
+  button.dispatchEvent(new PointerEvent("pointerenter"));
+}
 
 // Set while the unfinished block renders: it changes on every chunk, so it skips highlighting
 let plainCode = false;
@@ -15,7 +29,7 @@ const marked = new Marked({
     code: token => {
       const lang = languageOf(token.lang);
       const html = !plainCode && lang && highlight(token.text, lang) || `<pre><code>${escapeHtml(token.text)}</code></pre>`;
-      return `<div class="md-code"><button type="button" class="md-copy" aria-label="copy"></button>${html}</div>`;
+      return `<div class="md-code"><button type="button" class="pressable icon-only size-small md-copy" aria-label="copy">${copyIcons}</button>${html}</div>`;
     },
     link(token) {
       return `<a href="${escapeHtml(token.href)}" title="${escapeHtml(token.title ?? token.href)}">${this.parser.parseInline(token.tokens)}</a>`;
@@ -105,7 +119,7 @@ export function Markdown(props: { text: string; live?: boolean; class?: string }
     });
   }
 
-  return <div class={`markdown ${props.class ?? ""}`} onClick={copyCode}>
+  return <div class={`markdown ${props.class ?? ""}`} onClick={copyCode} onPointerOver={lightCopy}>
     <For each={blocks()}>{block => {
       const html = createMemo(() => renderBlock(block));
       return <div class="md-block" innerHTML={html()} />;

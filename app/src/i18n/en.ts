@@ -42,6 +42,8 @@ export const en: Dictionary = {
     settings: "Settings",
     projects: "Projects",
     recent: "Recent",
+    newChatIn: name => `New chat in ${name}`,
+    moreChats: "More chats",
     addProject: "Add project",
   },
   chatMenu: {
@@ -57,6 +59,7 @@ export const en: Dictionary = {
     remove: "Remove from list",
   },
   composer: {
+    noProject: "No project",
     project: name => `Project: ${name}`,
     branch: name => `Branch: ${name}`,
     model: name => `Model: ${name}`,
@@ -465,6 +468,7 @@ export const en: Dictionary = {
         importAuth: { title: "Sign in with auth.json", description: "The Codex CLI sign-in file on this computer" },
         chooseFile: "Choose file",
         code: { title: "Code from the browser", placeholder: "Paste the code Claude showed after sign-in", connect: "Connect" },
+        popup: { title: (name: string) => `Sign in · ${name}`, preparing: "Preparing the sign-in…", copy: "Copy link", open: "Open in browser" },
         addKey: "Add a key",
         keyPlaceholder: "API key",
         add: "Add",
@@ -482,6 +486,7 @@ export const en: Dictionary = {
         removeAll: "Remove all",
         removeAllConfirm: "Click again",
         removeAccount: "Remove",
+        checkAccount: "Check",
         details: "Account details",
         tier: "Plan",
         creditLimit: "Credit limit",

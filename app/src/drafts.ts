@@ -9,10 +9,22 @@ type Draft = { pieces: Piece[]; files: SavedFile[]; editedId?: string };
 type Pending = Draft & { key: string; session?: string; partIds?: string[] };
 const storageKey = "alwaysend-draft:";
 const outbox = "alwaysend-pending:";
+export const newChatDraft = "new";
 
 function read<T>(key: string): T | undefined {
   try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? undefined; } catch { return undefined; }
 }
+
+// Раньше у нового чата был черновик на каждый проект: в общий переходит тот, что от последнего проекта
+const sharedKey = "alwaysend-draft-shared";
+const lastProject = localStorage.getItem("alwaysend-project");
+if (lastProject && !localStorage.getItem(sharedKey)) {
+  const old = `${storageKey}new:${lastProject.replace(/\\/g, "/").toLowerCase()}`;
+  const text = localStorage.getItem(old);
+  if (text && !localStorage.getItem(storageKey + newChatDraft)) localStorage.setItem(storageKey + newChatDraft, text);
+  if (text) localStorage.removeItem(old);
+}
+localStorage.setItem(sharedKey, "1");
 
 export const draftOf = (key: string) => read<Draft>(storageKey + key);
 

@@ -10,6 +10,7 @@ use crate::types::{
 use serde::{Deserialize, Serialize};
 
 use crate::{Router, api_keys::ApiKeyAccounts};
+use crate::callback::PageColors;
 
 /// Built-in providers in the order they are offered.
 pub(crate) const BUILTIN: [(&str, &str, ProviderAuth); 14] = [
@@ -106,18 +107,32 @@ impl Handle {
         }
     }
 
-    async fn login(&self, language: Option<String>, timezone: Option<String>) -> Result<String, String> {
+    async fn login(&self, language: Option<String>, timezone: Option<String>, colors: Option<PageColors>) -> Result<String, String> {
         match self {
-            Self::Antigravity(p) => p.login().await,
+            Self::Antigravity(p) => p.login(colors).await,
             Self::Claude(p) => p.login(),
             Self::ClaudeAccChat(_) => Err("Use cookie import for ClaudeAccChat".into()),
-            Self::ChatGpt(p) => p.login().await,
+            Self::ChatGpt(p) => p.login(colors).await,
             Self::ZCode(p) => p.login(language.unwrap_or_default(), timezone.unwrap_or_default()).await,
-            Self::Grok(p) => p.login().await,
+            Self::Grok(p) => p.login(colors).await,
             Self::AiStudio(p) => p.login().await,
             Self::WorkBuddy(p) => p.login().await,
-            Self::DeepAi(p) => p.login().await,
+            Self::DeepAi(p) => p.login(colors).await,
             Self::CoArena(_) | Self::Keys(_) => Err("This provider takes API keys, not a sign-in".into()),
+        }
+    }
+
+    fn cancel_login(&self) {
+        match self {
+            Self::Antigravity(p) => p.cancel_login(),
+            Self::Claude(p) => p.cancel_login(),
+            Self::ChatGpt(p) => p.cancel_login(),
+            Self::ZCode(p) => p.cancel_login(),
+            Self::Grok(p) => p.cancel_login(),
+            Self::WorkBuddy(p) => p.cancel_login(),
+            Self::DeepAi(p) => p.cancel_login(),
+            // AI Studio signs in through its own Chrome window, which the person closes
+            Self::AiStudio(_) | Self::ClaudeAccChat(_) | Self::CoArena(_) | Self::Keys(_) => {}
         }
     }
 
@@ -171,6 +186,22 @@ impl Handle {
             Self::WorkBuddy(p) => p.check_all().await,
             Self::DeepAi(p) => p.check_all().await,
             Self::CoArena(p) | Self::Keys(p) => p.check_all().await,
+        }
+    }
+
+    /// Checks one account the way the provider checks all of them.
+    pub async fn check_account(&self, email: &str, id: Option<&str>) {
+        match self {
+            Self::Antigravity(p) => p.check_account(email).await,
+            Self::Claude(p) => p.check_account(email).await,
+            Self::ClaudeAccChat(p) => p.check_account(email, id).await,
+            Self::ChatGpt(p) => p.check_account(email).await,
+            Self::ZCode(p) => p.check_account(email).await,
+            Self::Grok(p) => p.check_account(email).await,
+            Self::AiStudio(p) => p.check_account(email).await,
+            Self::WorkBuddy(p) => p.check_account(email).await,
+            Self::DeepAi(p) => p.check_account(email, id).await,
+            Self::CoArena(p) | Self::Keys(p) => p.check_account(email).await,
         }
     }
 
@@ -347,6 +378,10 @@ impl Registry {
         self.pause.run(checks, !periodic).await;
     }
 
+    pub fn enabled_ids(&self, auth: ProviderAuth) -> Vec<&'static str> {
+        self.handles.iter().filter(|(id, kind, _)| *kind == auth && self.switches.enabled(id)).map(|(id, ..)| *id).collect()
+    }
+
     /// The providers that are on, account ones or key ones.
     pub fn enabled(&self, auth: ProviderAuth) -> Vec<Handle> {
         self.handles
@@ -443,6 +478,7 @@ impl Router {
                 accounts: accounts.len(),
                 enabled: self.models.switches.enabled(id),
                 failed: all_failed(&accounts),
+                loading: self.models.loading.lock().unwrap().contains(id),
             }
         });
         let custom = self.models.custom.catalog().into_iter().map(|provider| ProviderEntry {
@@ -452,6 +488,7 @@ impl Router {
             name: provider.name,
             auth: ProviderAuth::Custom,
             accounts: 1,
+            loading: false,
         });
         builtin.chain(custom).collect()
     }
@@ -459,7 +496,9 @@ impl Router {
     pub fn set_enabled(&self, provider: &str, enabled: bool) -> Result<(), String> {
         self.models.switches.set(provider, enabled).map_err(|e| e.to_string())?;
         if enabled {
-            self.check_all(provider)?;
+            self.check_on_enable(provider)?;
+        } else {
+            self.stop_first_check(provider);
         }
         let _ = self.events.send(Event::ProvidersChanged);
         let _ = self.events.send(Event::ProviderUpdated { provider: provider.to_owned() });
@@ -476,12 +515,76 @@ impl Router {
         Ok(())
     }
 
+    /// A provider turned on with no account checked yet loads like on startup, until its check ends.
+    fn check_on_enable(&self, provider: &str) -> Result<(), String> {
+        let Some((id, handle)) = BUILTIN.iter().find(|(id, ..)| *id == provider).and_then(|(id, ..)| Some((*id, self.handle_of(id)?)))
+        else {
+            return self.check_all(provider);
+        };
+        let accounts = handle.accounts();
+        if accounts.is_empty() || !accounts.iter().all(|a| matches!(a.status, AccountStatus::Unchecked | AccountStatus::Checking)) {
+            return self.check_all(provider);
+        }
+        drop(self.first_check(id, handle));
+        Ok(())
+    }
+
+    /// The first check after startup; each provider runs apart, so turning one off stops just its check.
+    pub(crate) async fn check_first(&self, auth: ProviderAuth) {
+        let checks: Vec<_> = BUILTIN
+            .iter()
+            .filter(|(id, _, kind)| *kind == auth && self.models.switches.enabled(id))
+            .filter_map(|(id, ..)| Some(self.first_check(id, self.handle_of(id)?)))
+            .collect();
+        futures_util::future::join_all(checks).await;
+    }
+
+    /// The provider loads until this check ends or is stopped.
+    fn first_check(&self, id: &'static str, handle: Handle) -> tokio::task::JoinHandle<()> {
+        self.models.loading.lock().unwrap().insert(id);
+        let (models, events, pause) = (self.models.clone(), self.events.clone(), self.pause.clone());
+        let task = tokio::spawn(async move {
+            pause.run(handle.check_all(), true).await;
+            models.first_checks.lock().unwrap().remove(id);
+            if models.loading.lock().unwrap().remove(id) {
+                let _ = events.send(Event::ProviderUpdated { provider: id.into() });
+            }
+        });
+        self.models.first_checks.lock().unwrap().insert(id, task.abort_handle());
+        task
+    }
+
+    /// Turning a provider off stops the check its turning on started.
+    fn stop_first_check(&self, provider: &str) {
+        let Some(task) = self.models.first_checks.lock().unwrap().remove(provider) else { return };
+        task.abort();
+        self.models.loading.lock().unwrap().remove(provider);
+    }
+
+    pub fn check_account(&self, provider: &str, email: &str, id: Option<&str>) -> Result<(), String> {
+        let handle = self.known(provider)?;
+        let (email, id, pause) = (email.to_owned(), id.map(str::to_owned), self.pause.clone());
+        tokio::spawn(async move { pause.run(handle.check_account(&email, id.as_deref()), true).await });
+        Ok(())
+    }
+
     pub fn account_details(&self, provider: &str) -> Result<Vec<crate::types::AccountDetails>, String> {
-        Ok(self.known(provider)?.details())
+        let mut details = self.known(provider)?.details();
+        details.iter_mut().for_each(|row| self.settle(provider, &mut row.account));
+        Ok(details)
     }
 
     pub fn accounts(&self, provider: &str) -> Result<Vec<Account>, String> {
-        Ok(self.known(provider)?.accounts())
+        let mut accounts = self.known(provider)?.accounts();
+        accounts.iter_mut().for_each(|account| self.settle(provider, account));
+        Ok(accounts)
+    }
+
+    /// A check stopped by turning the provider off leaves its accounts unchecked, not checking forever.
+    fn settle(&self, provider: &str, account: &mut Account) {
+        if matches!(account.status, AccountStatus::Checking) && !self.models.switches.enabled(provider) {
+            account.status = AccountStatus::Unchecked;
+        }
     }
 
     pub fn usage(&self, provider: &str) -> Result<Vec<UsageBar>, String> {
@@ -493,8 +596,14 @@ impl Router {
         provider: &str,
         language: Option<String>,
         timezone: Option<String>,
+        colors: Option<PageColors>,
     ) -> Result<String, String> {
-        self.known(provider)?.login(language, timezone).await
+        self.known(provider)?.login(language, timezone, colors).await
+    }
+
+    pub fn cancel_login(&self, provider: &str) -> Result<(), String> {
+        self.known(provider)?.cancel_login();
+        Ok(())
     }
 
     pub async fn finish_login(&self, provider: &str, code: &str) -> Result<(), String> {

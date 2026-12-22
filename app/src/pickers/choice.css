@@ -1,0 +1,1 @@
+.choice-error { flex: none; max-height: 72px; margin: 0 0 6px; padding: 6px 10px; overflow-y: auto; overflow-wrap: anywhere; font: var(--type-small); color: var(--critical); user-select: text; }

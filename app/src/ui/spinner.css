@@ -1,0 +1,6 @@
+.spinner { flex: none; width: 12px; height: 12px; border-radius: var(--round-full); border: 1.5px solid color-mix(in srgb, var(--tone-plain) 25%, transparent); border-top-color: var(--tone-plain);
+  opacity: 0; scale: .6; transition: opacity var(--time-slow) var(--ease), scale var(--time-slow) var(--ease);
+  animation: spinner-turn .8s linear infinite paused; }
+.spinner.on { opacity: 1; scale: 1; animation-play-state: running; }
+@keyframes spinner-turn { to { rotate: 360deg; } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }

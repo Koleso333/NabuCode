@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch, type JSX } from "solid-js";
 import { createStore } from "solid-js/store";
-import { Glyph } from "../controls";
+import { Chevron, Icon, IconButton, Pressable } from "../ui";
 import { tr } from "../i18n";
 import { preferences } from "../preferences";
 import { copyText } from "./copy";
@@ -14,19 +14,17 @@ const [opened, setOpened] = createStore<Record<string, boolean>>({});
 export const isOpen = (key: string, fallback = false) => opened[key] ?? fallback;
 export const toggleOpen = (key: string, fallback = false) => setOpened(key, !isOpen(key, fallback));
 
-export function Chevron(props: { open: boolean }) {
-  return <span class="chevron" classList={{ open: props.open }}><Glyph name="chevron-right" size={14} /></span>;
-}
+export { Chevron };
 
 // Children mount only while open, so closed tools cost nothing
 export function Collapse(props: { id: string; head: JSX.Element; children?: JSX.Element; defaultOpen?: boolean; enabled?: boolean; class?: string; classList?: Record<string, boolean> }) {
   const enabled = () => props.enabled !== false;
   const open = () => enabled() && isOpen(props.id, props.defaultOpen);
   return <div class={`collapse ${props.class ?? ""}`} classList={props.classList}>
-    <button type="button" class="collapse-head" aria-expanded={open()} disabled={!enabled()} onClick={() => toggleOpen(props.id, props.defaultOpen)}>
+    <Pressable whole class="collapse-head" expanded={open()} disabled={!enabled()} onClick={() => toggleOpen(props.id, props.defaultOpen)}>
       {props.head}
       <Show when={enabled()}><Chevron open={open()} /></Show>
-    </button>
+    </Pressable>
     <Show when={open()}><div class="collapse-body">{props.children}</div></Show>
   </div>;
 }
@@ -54,8 +52,7 @@ export function CopyButton(props: { text: () => string; label: string; class?: s
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
-  return <button type="button" class={`copy-button ${props.class ?? ""}`} aria-label={copied() ? tr().chat.copied : props.label} title={copied() ? tr().chat.copied : props.label}
-    onMouseDown={event => event.preventDefault()} onClick={() => void copy()}><Glyph name={copied() ? "check" : "copy"} size={15} /></button>;
+  return <span class={`copy-button ${props.class ?? ""}`}><IconButton size="small" keepSelection icon={copied() ? "grid/check" : "grid/copy"} label={copied() ? tr().chat.copied : props.label} onClick={() => void copy()} /></span>;
 }
 
 export const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
@@ -163,10 +160,10 @@ export function FilePanel(props: { file: FileChange; id: string; defaultOpen?: b
   const fallback = () => props.defaultOpen ?? props.file.type !== "delete";
   const change = () => props.file.type === "add" ? tr().chat.created : props.file.type === "delete" ? tr().chat.deleted : undefined;
   return <div class="file-panel">
-    <button type="button" class="file-head" aria-expanded={isOpen(props.id, fallback())} onClick={() => toggleOpen(props.id, fallback())}>
+    <Pressable label={props.file.relativePath} class="file-head" expanded={isOpen(props.id, fallback())} onClick={() => toggleOpen(props.id, fallback())}>
       <span class="file-path"><Show when={folderOf(props.file.relativePath)}><span class="file-folder">{`‪${folderOf(props.file.relativePath)}/‬`}</span></Show>{fileName(props.file.relativePath)}</span>
       <Show when={change()} fallback={<DiffCounts additions={props.file.additions} deletions={props.file.deletions} />}><span class="file-change" data-type={props.file.type}>{change()}</span></Show>
-    </button>
+    </Pressable>
     <Show when={isOpen(props.id, fallback())}><Diff patch={props.file.patch} path={props.file.relativePath} /></Show>
   </div>;
 }
@@ -293,13 +290,13 @@ function ToolCard(props: { part: ToolPart }) {
 function AgentCard(props: { part: ToolPart; onOpen: (chatId: string) => void }) {
   const chatId = () => props.part.state.metadata?.sessionId as string | undefined;
   const type = () => props.part.state.input.subagent_type ?? "";
-  return <button type="button" class="agent-card" disabled={!chatId()} onClick={() => chatId() && props.onOpen(chatId()!)} title={tr().chat.openAgent}>
+  return <Pressable label={tr().chat.openAgent} title={tr().chat.openAgent} class="agent-card" disabled={!chatId()} onClick={() => chatId() && props.onOpen(chatId()!)}>
     <Show when={isRunning(props.part)}><span class="agent-spinner" style={{ color: agentColor(type()) }} /></Show>
     <span class="agent-title" style={{ color: agentColor(type()) }}>{agentName(type())}</span>
     <span class="tool-subtitle agent-subtitle">{props.part.state.input.description}</span>
     <Show when={props.part.state.status === "error"}><span class="agent-status" classList={{ failed: props.part.state.error !== CANCELLED }}>{props.part.state.error === CANCELLED ? tr().chat.stopped : tr().chat.failed}</span></Show>
-    <span class="agent-open"><Glyph name="open-out" size={15} /></span>
-  </button>;
+    <span class="agent-open"><Icon name="grid/open" /></span>
+  </Pressable>;
 }
 
 function AskTool(props: { part: ToolPart }) {

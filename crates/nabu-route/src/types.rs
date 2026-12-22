@@ -74,6 +74,9 @@ pub struct ProviderEntry {
     /// Every turned-on account or key ended with an error.
     #[serde(default)]
     pub failed: bool,
+    /// The first check after startup has not finished yet.
+    #[serde(default)]
+    pub loading: bool,
 }
 
 /// What a usage bar counts.

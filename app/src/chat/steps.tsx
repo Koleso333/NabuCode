@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, Index, onCleanup, Show } from "solid-js";
+import { Pressable } from "../ui";
 import { tr } from "../i18n";
 import { DiffCounts } from "./diff";
 import { Markdown } from "./markdown";
@@ -92,13 +93,13 @@ function StepRow(props: { item: Item; live: boolean }) {
   const shownThought = paced(thought, () => props.live);
 
   return <div class="step">
-    <div class="step-row" classList={{ expandable: expandable(), error: !!tool() && failed(tool()!) }} onClick={() => expandable() && toggleOpen(key())}>
+    <Pressable whole class={`step-row${tool() && failed(tool()!) ? " error" : ""}`} expanded={open()} disabled={!expandable()} onClick={() => toggleOpen(key())}>
       <Show when={retry()} fallback={<ToolTitle label={stepLabel(props.item.part)} running={!!tool() && isRunning(tool()!)} />}>
         {part => <RetryTitle part={part()} message={props.item.message} />}
       </Show>
       <Show when={expandable()}><Chevron open={open()} /></Show>
       <Show when={files().length}><DiffCounts additions={diff().additions} deletions={diff().deletions} /></Show>
-    </div>
+    </Pressable>
     <Show when={open()}>
       <Show when={thought()} fallback={<div class="step-body">{body()?.()}</div>}><Markdown class="step-thought" text={shownThought()} live={props.live} /></Show>
     </Show>
@@ -115,14 +116,14 @@ export function StepsGroup(props: { id: string; items: Item[]; busy: boolean }) 
   const latest = () => props.busy ? props.items.at(-1) : undefined;
   const open = () => isOpen(props.id);
   return <div class="steps">
-    <div class="steps-head" role="button" aria-expanded={open()} onClick={() => toggleOpen(props.id)}>
+    <Pressable whole class="steps-head" expanded={open()} onClick={() => toggleOpen(props.id)}>
       <Show when={latest()} fallback={<span class="steps-phrase">{phrase()}<Show when={errors()}>, <span class="steps-errors">{tr().chat.steps.error(errors())}</span></Show></span>}>
         {item => <Show when={item().part.type === "retry" && item().part as RetryPart} fallback={<ToolTitle label={stepLabel(item().part)} running />}>
           {part => <RetryTitle part={part()} message={item().message} />}
         </Show>}
       </Show>
       <Chevron open={open()} />
-    </div>
+    </Pressable>
     <Show when={open()}>
       <div class="steps-list">
         <Index each={props.items}>{item => <StepRow item={item()} live={props.busy} />}</Index>

@@ -217,6 +217,14 @@ impl WorkBuddyAccounts {
         }));
         Ok(url)
     }
+    pub fn cancel_login(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.generation += 1;
+        if let Some(task) = state.login.take() {
+            task.abort();
+        }
+    }
+
     pub fn remove(&self, label: Option<&str>) {
         {
             let mut state = self.state.lock().unwrap();
@@ -262,6 +270,11 @@ impl WorkBuddyAccounts {
             tokio::spawn(async move { this.check(Some(&due)).await });
         }
     }
+    pub async fn check_account(&self, label: &str) {
+        let keys: Vec<String> = self.state.lock().unwrap().entries.iter().filter(|e| e.label == label).map(|e| e.key.clone()).collect();
+        self.check(Some(&keys)).await;
+    }
+
     pub async fn check_all(&self) {
         self.check(None).await;
     }
@@ -387,6 +400,7 @@ impl WorkBuddyAccounts {
         }
         let key = entry.key.clone();
         let route = Route {
+            core: None,
             endpoint: WorkBuddyAcc::endpoint().with_plugin(entry.plugin.clone()),
             options: GenerateOptions {
                 encode: WorkBuddyAcc::encode_options(),

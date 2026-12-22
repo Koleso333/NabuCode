@@ -13,16 +13,20 @@ impl Models {
     {
         crate::network::track(async {
             let core = self.network.core(provider, route.account.as_deref().unwrap_or_default());
-            core.as_ref().unwrap_or(&self.core).generate(&route.endpoint, request, &route.options, cancel).await
+            core.as_ref().unwrap_or(self.core_of(route)).generate(&route.endpoint, request, &route.options, cancel).await
         }).await
     }
 
     pub async fn generate(&self, route: &Route, request: &ir::Request, cancel: &CancelToken) -> Result<Generation, Error> {
-        self.core.generate(&route.endpoint, request, &route.options, cancel).await
+        self.core_of(route).generate(&route.endpoint, request, &route.options, cancel).await
+    }
+
+    fn core_of<'a>(&'a self, route: &'a Route) -> &'a ncore::Core {
+        route.core.as_ref().unwrap_or(&self.core)
     }
 
     pub fn agent<'a>(&'a self, route: &'a Route, tools: &'a dyn Tools, hook: Arc<dyn AgentHook>, portable: bool) -> RoutedAgent<'a> {
-        let agent = Agent::new(&self.core, &route.endpoint, Arc::new(TokioClock)).tools(tools).hook(hook);
+        let agent = Agent::new(self.core_of(route), &route.endpoint, Arc::new(TokioClock)).tools(tools).hook(hook);
         let agent = if portable { agent.hook(Arc::new(PortableAgentRouterHistory)) } else { agent };
         RoutedAgent { agent, route }
     }

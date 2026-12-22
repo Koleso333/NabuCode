@@ -31,6 +31,7 @@ use ncore::Core;
 use ncore_tokio::{HyperTransport, Proxy};
 use types::{Event, Provider};
 use events::Events;
+pub use callback::PageColors;
 pub use models::{Models, Route};
 pub use execution::*;
 pub use ncore::{AgentHook, CancelToken, Error, LoopEvent, RunStop, Tools, Usage};
@@ -115,8 +116,14 @@ impl Router {
             nvidia_build,
             custom,
             quota_asked: Default::default(),
+            loading: Default::default(),
+            first_checks: Default::default(),
         });
-        Self { events, pause: Default::default(), providers_ready: watch::channel(false).0, models }
+        let router = Self { events, pause: Default::default(), providers_ready: watch::channel(false).0, models };
+        let registry = router.registry();
+        let loading = [types::ProviderAuth::Account, types::ProviderAuth::Key].map(|auth| registry.enabled_ids(auth));
+        router.models.loading.lock().unwrap().extend(loading.into_iter().flatten());
+        router
     }
 
     /// Background work after startup: checks the stored accounts of the providers that are on.
@@ -127,10 +134,10 @@ impl Router {
         // Key providers can hold dozens of slow keys, so their models arrive later through events.
         let registry = self.registry();
         let accounts = async {
-            registry.check(&[ProviderAuth::Account], false).await;
+            self.check_first(ProviderAuth::Account).await;
             self.providers_ready.send_replace(true);
         };
-        tokio::join!(accounts, registry.check(&[ProviderAuth::Key], false));
+        tokio::join!(accounts, self.check_first(ProviderAuth::Key));
         let custom = async {
             if self.models.custom.refresh_auto(&self.models.core, &self.models.known()).await {
                 let _ = self.events.send(Event::ProvidersChanged);

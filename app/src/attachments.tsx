@@ -4,6 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { fileUrl } from "./server";
 import { Glyph } from "./controls";
+import { IconButton } from "./ui";
 import { language, tr } from "./i18n";
 import { languageOf } from "./chat/highlight";
 import { newId, type Attachment } from "./chat/model";
@@ -183,9 +184,7 @@ export function AttachmentTile(props: { file: Attachment; onRemove?: () => void;
     </>}>{image => <img src={image()} alt={props.file.name} draggable={false} />}</Show>
     <Show when={props.problem}><span class="attachment-unsupported">{props.problem}</span></Show>
     <Show when={props.onRemove}>
-      <button type="button" class="attachment-remove" aria-label={tr().attachments.remove(props.file.name)} onClick={() => props.onRemove!()}>
-        <Glyph name="close" size={12} />
-      </button>
+      <span class="attachment-remove"><IconButton size="small" icon="grid/close" label={tr().attachments.remove(props.file.name)} onClick={() => props.onRemove!()} /></span>
     </Show>
   </div>;
 }

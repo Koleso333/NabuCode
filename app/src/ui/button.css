@@ -1,0 +1,32 @@
+.ellipsis { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.button { height: var(--height-row); padding: 0 12px; gap: 6px; justify-content: center; font: var(--type-small); color: var(--tone-strong); }
+.button.plain { color: var(--tone-plain); }
+.button.outline { --plate-edge: var(--outline); }
+.button.primary { --plate: var(--primary); --hover-tint: var(--on-primary); color: var(--on-primary); }
+.button.danger { --plate: var(--critical); --hover-tint: black; color: white; }
+
+.icon-only { justify-content: center; width: var(--height-row); height: var(--height-row); }
+.icon-only.size-small { width: var(--height-small); height: var(--height-small); border-radius: var(--round-small); }
+.icon-only.size-field { width: var(--height-field); height: var(--height-field); border-radius: var(--round-field); }
+.icon-only.size-bar { width: 36px; height: var(--height-field); border-radius: var(--round-field); }
+.icon-only.size-side { width: var(--height-side); height: var(--height-side); }
+/* Переключатель шапки: включён — иконка ярче, пластины нет */
+.icon-only.switchable > .icon { opacity: .5; transition: opacity var(--time-normal) var(--ease); }
+.icon-only.switchable.active > .icon { opacity: 1; }
+.icon-only > .icon { scale: calc(1 - .1 * var(--press, 0)); }
+
+.tone-plain { color: var(--tone-plain); }
+.tone-strong { color: var(--tone-strong); }
+.tone-muted { color: var(--muted); }
+.tone-good { color: var(--success); }
+.tone-warning { color: var(--warning); }
+.tone-bad { color: var(--critical); }
+.text-button { flex: 0 1 auto; height: 20px; font: inherit; border-radius: var(--round-small); --spread: 4px; }
+.text-button:disabled { opacity: 1; }
+.text-button.dotted { text-decoration: underline dotted; text-underline-offset: 4px; }
+
+.tag { flex: none; height: 18px; display: flex; align-items: center; padding: 0 6px; border-radius: var(--round-small); font: var(--type-note); color: var(--tone-plain); --plate: var(--hover); --plate-edge: var(--outline); }
+.tag:not(.pressable) { background: var(--plate); box-shadow: inset 0 0 0 1px var(--plate-edge); }
+.tag.colored { --plate: color-mix(in srgb, var(--tag-color) 12%, transparent); --plate-edge: color-mix(in srgb, var(--tag-color) 35%, transparent); color: var(--tag-color); }
+.tag.off { opacity: .4; }

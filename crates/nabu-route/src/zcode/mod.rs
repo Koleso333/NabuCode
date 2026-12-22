@@ -239,6 +239,14 @@ impl ZCodeAccounts {
         Ok(url)
     }
 
+    pub fn cancel_login(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.generation += 1;
+        if let Some(task) = state.login.take() {
+            task.abort();
+        }
+    }
+
     pub fn remove(&self, label: Option<&str>) {
         {
             let mut state = self.state.lock().unwrap();
@@ -284,6 +292,11 @@ impl ZCodeAccounts {
             let this = self.clone();
             tokio::spawn(async move { this.check(false, Some(&due)).await });
         }
+    }
+
+    pub async fn check_account(&self, label: &str) {
+        let keys: Vec<String> = self.state.lock().unwrap().entries.iter().filter(|e| e.label == label).map(|e| e.key.clone()).collect();
+        self.check(false, Some(&keys)).await;
     }
 
     pub async fn check_all(&self) {
@@ -423,6 +436,7 @@ impl ZCodeAccounts {
         }
         request.max_tokens.get_or_insert(known.output);
         let route = Route {
+            core: None,
             endpoint: ZCodeAcc::endpoint().with_plugin(entry.plugin.clone()),
             options: GenerateOptions::default(),
             account: Some(entry.key.clone()),

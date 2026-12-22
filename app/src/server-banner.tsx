@@ -1,6 +1,6 @@
 import { protocolVersion } from "@nabu/protocol";
 import { createSignal, Match, Show, Switch } from "solid-js";
-import { Press, Ring } from "./controls";
+import { Button, Spinner } from "./ui";
 import { tr } from "./i18n";
 import { connection, restartServer } from "./server";
 
@@ -22,12 +22,12 @@ export function ServerBanner() {
   };
   return <Switch>
     <Match when={connection().state === "reconnecting"}>
-      <div class="server-toast panel-frame"><Ring fraction={.3} size={14} loading /><span>{tr().server.reconnecting}</span></div>
+      <div class="server-toast panel-frame"><Spinner on /><span>{tr().server.reconnecting}</span></div>
     </Match>
     <Match when={problem()}>{current => <div class="server-toast failed panel-frame">
       <span class="server-failed-dot" /><span>{current().title}</span>
-      <Press label={tr().server.details} onClick={() => setDetails(!details())} selected={details()}>{tr().server.details}</Press>
-      <Press label={current().action} variant="primary" onClick={() => act(current().run)}>{current().action}</Press>
+      <Button label={tr().server.details} onClick={() => setDetails(!details())} selected={details()} />
+      <Button look="primary" label={current().action} onClick={() => act(current().run)} />
       <Show when={details()}><div class="server-details panel-frame">{current().details}</div></Show>
     </div>}</Match>
   </Switch>;

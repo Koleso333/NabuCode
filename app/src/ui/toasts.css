@@ -1,0 +1,8 @@
+.toasts { position: fixed; z-index: 60; top: 44px; right: 8px; width: min(340px, calc(100vw - 16px)); pointer-events: none; }
+.toast-slot { position: absolute; top: 0; left: 0; right: 0; transition: translate var(--time-slow) var(--ease); }
+.toast { position: relative; isolation: isolate; display: flex; align-items: flex-start; gap: 8px; padding: 6px 6px 6px 12px; border-radius: var(--round-popup); background: var(--surface); box-shadow: var(--edge-line);
+  font: var(--type-body); color: var(--tone-strong); pointer-events: auto; opacity: 0; translate: 24px; transition: opacity var(--time-slow) var(--ease), translate var(--time-slow) var(--ease); }
+.toast.shown { opacity: 1; translate: none; }
+.toast > .icon { margin: 6px 0; color: var(--tone-dim); }
+.toast.error > .icon { color: var(--critical); }
+.toast-text { flex: 1; min-width: 0; padding: 4px 0; overflow-wrap: anywhere; user-select: text; }

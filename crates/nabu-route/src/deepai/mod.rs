@@ -170,13 +170,13 @@ impl DeepAIAccounts {
         })
     }
 
-    pub async fn login(self: &Arc<Self>) -> Result<String, String> {
+    pub async fn login(self: &Arc<Self>, colors: Option<crate::callback::PageColors>) -> Result<String, String> {
         let generation = {
             let mut state = self.state.lock().unwrap();
             cancel_login(&mut state);
             state.generation
         };
-        let callback = crate::callback::Callback::bind(&[0], "/auth-callback")
+        let callback = crate::callback::Callback::bind(&[0], "/auth-callback", colors)
             .await
             .map_err(|_| "Couldn't open the local callback for the DeepAI sign-in")?;
         let login =
@@ -221,6 +221,10 @@ impl DeepAIAccounts {
             }
         }));
         Ok(url)
+    }
+
+    pub fn cancel_login(&self) {
+        cancel_login(&mut self.state.lock().unwrap());
     }
 
     fn accept_login(&self, generation: u64, account: oauth::LoginAccount) -> Result<(), String> {
@@ -345,6 +349,13 @@ impl DeepAIAccounts {
         if due {
             let this = self.clone();
             tokio::spawn(async move { this.check(true, Some(&key)).await });
+        }
+    }
+
+    pub async fn check_account(&self, label: &str, id: Option<&str>) {
+        let key = self.state.lock().unwrap().entries.iter().find(|e| id.map_or_else(|| e.label == label, |id| e.key == id)).map(|e| e.key.clone());
+        if let Some(key) = key {
+            self.check(true, Some(&key)).await;
         }
     }
 
@@ -505,6 +516,7 @@ impl DeepAIAccounts {
             .attach(endpoint.with_plugin(entry.plugin.clone()))?;
         let key = entry.key.clone();
         let route = Route {
+            core: None,
             endpoint,
             options: GenerateOptions {
                 encode: DeepAIAcc::encode_options(),

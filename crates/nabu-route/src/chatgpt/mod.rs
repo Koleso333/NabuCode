@@ -20,7 +20,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::accounts_file::{AccountStore, AccountsFile};
 use crate::api_keys::{read_switch, write_switch};
-use crate::callback::Callback;
+use crate::callback::{Callback, PageColors};
 use crate::models::Route;
 
 struct Entry {
@@ -205,11 +205,11 @@ impl ChatGptAccounts {
     }
 
     /// Starts a sign-in: the browser comes back to a local page, and the account is added from there.
-    pub async fn login(self: &Arc<Self>) -> Result<String, String> {
+    pub async fn login(self: &Arc<Self>, colors: Option<PageColors>) -> Result<String, String> {
         if let Some(previous) = self.state.lock().unwrap().login.take() {
             previous.abort();
         }
-        let callback = Callback::bind(&[1455], "/auth/callback")
+        let callback = Callback::bind(&[1455], "/auth/callback", colors)
             .await
             .map_err(|e| format!("Could not open the sign-in page on port 1455 (is Codex signing in right now?): {e}"))?;
         let start = oauth::start_login().map_err(|e| e.to_string())?;
@@ -232,6 +232,12 @@ impl ChatGptAccounts {
         });
         self.state.lock().unwrap().login = Some(task);
         Ok(url)
+    }
+
+    pub fn cancel_login(&self) {
+        if let Some(login) = self.state.lock().unwrap().login.take() {
+            login.abort();
+        }
     }
 
     async fn add(&self, credentials: Credentials) {
@@ -350,6 +356,11 @@ impl ChatGptAccounts {
             state.sessions.retain(|_, key| !keys.contains(key));
         }
         self.changed(true);
+    }
+
+    pub async fn check_account(&self, email: &str) {
+        let keys: Vec<String> = self.state.lock().unwrap().entries.iter().filter(|e| e.email.as_deref().unwrap_or("") == email).map(|e| e.key.clone()).collect();
+        self.check(&keys).await;
     }
 
     pub async fn check_all(&self) {
@@ -605,6 +616,7 @@ impl ChatGptAccounts {
                 .insert("service_tier".into(), json!("priority"));
         }
         let route = Route {
+            core: None,
             endpoint: endpoint(&entry.plugin),
             options: GenerateOptions::default(),
             account: Some(entry.key.clone()),

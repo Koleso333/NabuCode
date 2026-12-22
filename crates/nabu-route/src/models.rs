@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,10 @@ pub struct Models {
     pub(crate) switches: Arc<crate::providers::Switches>,
     /// When each provider's quota was last asked for.
     pub(crate) quota_asked: Mutex<HashMap<String, Instant>>,
+    /// Providers whose first check after startup has not finished.
+    pub(crate) loading: Mutex<HashSet<&'static str>>,
+    /// Checks started by turning a provider on; turning it off stops them.
+    pub(crate) first_checks: Mutex<HashMap<&'static str, tokio::task::AbortHandle>>,
 }
 
 /// How one request is sent.
@@ -41,6 +45,8 @@ pub struct Route {
     pub(crate) options: GenerateOptions,
     /// The account chosen among several, when the provider has a choice.
     pub account: Option<String>,
+    /// Goes through the proxy assigned to the provider and account.
+    pub(crate) core: Option<Core>,
 }
 
 impl Models {
@@ -71,6 +77,12 @@ impl Models {
         size: u64,
     ) -> Result<Route, String> {
         self.check_enabled(model)?;
+        let mut route = self.provider_route(session, model, request, size)?;
+        route.core = self.network.core(&model.provider_id, route.account.as_deref().unwrap_or_default());
+        Ok(route)
+    }
+
+    fn provider_route(&self, session: &str, model: &ModelRef, request: &mut ir::Request, size: u64) -> Result<Route, String> {
         match model.provider_id.as_str() {
             "antigravity" => {
                 let endpoint = self
@@ -78,6 +90,7 @@ impl Models {
                     .endpoint()
                     .ok_or("No working Antigravity account")?;
                 Ok(Route {
+                    core: None,
                     endpoint,
                     options: GenerateOptions::default(),
                     account: None,

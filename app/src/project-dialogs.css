@@ -1,0 +1,4 @@
+.project-form { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; }
+.project-form > .text-box { flex: none; }
+.folder-button { height: var(--height-row); padding: 0 10px; gap: 8px; font: var(--type-small); color: var(--muted); --plate: var(--input); --plate-edge: var(--input-outline); }
+.folder-button .chosen { color: var(--tone-strong); }

@@ -1,13 +1,14 @@
 import { createResource, createSignal, For, Show } from "solid-js";
 import type { SkillHarness, SkillInfo, SkillScope, SkillSource } from "@nabu/protocol";
 import { tr } from "./i18n";
-import { Glyph } from "./controls";
 import { demoMode } from "./chat/actions";
 import { demoSkills } from "./data";
 import { preferences, setPreference } from "./preferences";
 import { onConnected, request } from "./server";
 import { panelMode } from "./panel";
-import { FilterField, Page, Section, Toggle, ToggleRow } from "./settings-parts";
+import { FilterField, ToggleRow } from "./settings-parts";
+import { Card, CardNote, CardRow, Icon, Page, Tag, Toggle } from "./ui";
+import "./settings.css";
 
 type Place = { harness: SkillHarness; scope: SkillScope; folders: string };
 
@@ -36,24 +37,17 @@ if (!demoMode && !panelMode) onConnected(() => void sendSources().catch(() => un
 
 function SkillMark(props: { harness: SkillHarness }) {
   return <Show when={props.harness !== "nabucode"} fallback={<img class="skill-logo" src={`${import.meta.env.BASE_URL}logo.png`} width="20" height="20" alt="" />}>
-    <Glyph name={props.harness === "claude" ? "providers/anthropic" : "providers/openai"} size={20} />
+    <Icon name={props.harness === "claude" ? "providers/anthropic" : "providers/openai"} size={20} />
   </Show>;
 }
 
 function SkillRow(props: { skill: SkillInfo; onToggle: (on: boolean) => void }) {
   const on = () => !preferences.disabledSkills.includes(props.skill.path);
-  return <div class={`settings-row provider skill-row ${on() ? "" : "disabled"}`}>
-    <div class="settings-row-text">
-      <span class="settings-row-title"><span class="provider-name">
-        <SkillMark harness={props.skill.harness} />
-        <span class="provider-title">{props.skill.name}</span>
-        <span class="skill-scope">{tr().settings.skills.scopes[props.skill.scope]}</span>
-      </span></span>
-      <Show when={props.skill.described}><span class="settings-row-description">{props.skill.description}</span></Show>
-      <Show when={props.skill.preview}><span class="skill-preview"><span>{props.skill.preview}</span></span></Show>
-    </div>
-    <div class="settings-row-control"><Toggle label={props.skill.name} on={on()} onChange={props.onToggle} /></div>
-  </div>;
+  return <CardRow title={props.skill.name} description={props.skill.described ? props.skill.description : undefined} off={!on()}
+    icon={<SkillMark harness={props.skill.harness} />} marks={<Tag text={tr().settings.skills.scopes[props.skill.scope]} />}
+    more={<Show when={props.skill.preview}><span class="skill-preview"><span>{props.skill.preview}</span></span></Show>}>
+    <Toggle label={props.skill.name} on={on()} onChange={props.onToggle} />
+  </CardRow>;
 }
 
 export function SkillsPage(props: { directory: string }) {
@@ -79,13 +73,13 @@ export function SkillsPage(props: { directory: string }) {
     ? <ToggleRow text={text().synced} on={enabled(place)} onChange={on => toggle(place, on)} />
     : <ToggleRow text={{ title: text().scopes[place.scope], description: place.folders }} on={enabled(place)} onChange={on => toggle(place, on)} />;
   return <Page title={tr().settings.tabs.skills}>
-    <For each={Object.keys(harnessNames) as SkillHarness[]}>{harness => <Section title={harnessNames[harness]}>
+    <For each={Object.keys(harnessNames) as SkillHarness[]}>{harness => <Card title={harnessNames[harness]}>
       <For each={places.filter(place => place.harness === harness)}>{placeRow}</For>
-    </Section>}</For>
-    <Section head={<><h3>{text().list}</h3><div class="skill-search"><FilterField value={filter()} placeholder={text().search} onInput={setFilter} /></div></>}>
-      <Show when={shown().length} fallback={<div class="skill-empty">{filter() ? text().nothing : text().none}</div>}>
+    </Card>}</For>
+    <Card title={text().list} search={<FilterField value={filter()} placeholder={text().search} onInput={setFilter} />}>
+      <Show when={shown().length} fallback={<CardNote text={filter() ? text().nothing : text().none} />}>
         <For each={shown()}>{skill => <SkillRow skill={skill} onToggle={on => toggleSkill(skill, on)} />}</For>
       </Show>
-    </Section>
+    </Card>
   </Page>;
 }

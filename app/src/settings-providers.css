@@ -1,0 +1,16 @@
+.account-number { width: 20px; font: var(--type-body); line-height: 20px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.account-status { display: flex; flex: none; font: var(--type-small); }
+/* Полосы сами с полями 10px: вровень с краем карточки или окна */
+.provider-usage { margin: 0 -10px; padding: 4px 0 2px; }
+.account-detail { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: var(--height-row); font: var(--type-small); color: var(--muted); }
+.account-detail > span:last-child { display: flex; align-items: center; color: var(--tone-strong); }
+/* Кнопки соседних строк стоят по одному правому краю, между ними столько же, сколько между кнопками окна */
+.account-detail:has(button) + .account-detail:has(button) { margin-top: 8px; }
+.account-message { font: var(--type-small); color: var(--critical); user-select: text; }
+.dialog-line { display: flex; gap: 8px; padding-top: 8px; }
+.login-link { display: flex; align-items: center; gap: 6px; margin-top: 8px; padding: 4px 4px 4px 10px; border-radius: var(--round-field); background: var(--input); box-shadow: inset 0 0 0 1px var(--input-outline); }
+.login-url { flex: 1; font: var(--type-code); user-select: text; }
+.status-link { display: flex; align-items: center; gap: 4px; margin-top: 6px; white-space: nowrap; }
+.status-link > a { flex: 1; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.verification-qr { display: grid; place-items: center; min-height: 220px; padding-top: 12px; font: var(--type-small); color: var(--muted); text-align: center; user-select: text; }
+.verification-qr > img { display: block; width: 220px; height: 220px; border-radius: var(--round-field); }

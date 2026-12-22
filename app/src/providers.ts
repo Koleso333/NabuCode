@@ -50,7 +50,8 @@ async function loadCatalog() {
 async function refresh(id: string) {
   if (entryOf(id)?.auth === "custom") return;
   const [list, bars] = await Promise.all([request("providerAccounts", { provider: id }), request("providerUsage", { provider: id })]).catch(() => []);
-  if (list) setAccounts(id, list);
+  // Kept by key, so rows and their open dialogs survive an update
+  if (list) setAccounts(id, reconcile(list, { key: "key" }));
   if (bars) setUsage(id, bars);
 }
 

@@ -167,6 +167,10 @@ impl ClaudeAccounts {
         Ok(url)
     }
 
+    pub fn cancel_login(&self) {
+        self.state.lock().unwrap().login = None;
+    }
+
     /// Takes the `code#state` text from Claude's page.
     pub async fn finish_login(self: &Arc<Self>, pasted: &str) -> Result<(), String> {
         let (code, state) = pasted
@@ -253,6 +257,11 @@ impl ClaudeAccounts {
             state.sessions.retain(|_, key| !keys.contains(key));
         }
         self.changed(true);
+    }
+
+    pub async fn check_account(&self, email: &str) {
+        let keys: Vec<String> = self.state.lock().unwrap().entries.iter().filter(|e| e.email.as_deref() == Some(email)).map(|e| e.key.clone()).collect();
+        self.check(&keys).await;
     }
 
     pub async fn check_all(&self) {
@@ -485,6 +494,7 @@ impl ClaudeAccounts {
                 .push(("anthropic-beta".into(), "fast-mode-2026-02-01".into()));
         }
         let route = Route {
+            core: None,
             endpoint: endpoint(&entry.plugin),
             options,
             account: Some(entry.key.clone()),

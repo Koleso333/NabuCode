@@ -55,7 +55,12 @@ pub enum Request {
         language: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timezone: Option<String>,
+        /// The GUI theme's colours for the page the browser lands on after signing in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        colors: Option<LoginColors>,
     },
+    /// Stops a sign-in that has not finished and frees its callback port.
+    ProviderLoginCancel { provider: String },
     /// The code a sign-in page shows for pasting back (Claude).
     ProviderLoginFinish { provider: String, code: String },
     ProviderAddKeys { provider: String, keys: Vec<String> },
@@ -76,6 +81,13 @@ pub enum Request {
     },
     ProviderRemoveAll { provider: String },
     ProviderCheckAll { provider: String },
+    /// Checks one account or key the way the provider checks all of them.
+    ProviderCheckAccount {
+        provider: String,
+        email: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     /// Whether a model both Free and paid accounts serve goes through a Free one first.
     ProviderPreferFree { provider: String },
     SetProviderPreferFree { provider: String, enabled: bool },
@@ -723,6 +735,9 @@ pub struct ProviderEntry {
     /// Every turned-on account or key ended with an error.
     #[serde(default)]
     pub failed: bool,
+    /// The first check after startup has not finished yet.
+    #[serde(default)]
+    pub loading: bool,
 }
 
 /// What a usage bar counts.
@@ -1020,6 +1035,13 @@ pub struct Quota {
 #[serde(rename_all = "camelCase")]
 pub struct LoginStarted {
     pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginColors {
+    pub background: String,
+    pub text: String,
 }
 
 // Sessions and messages keep the field names the UI renders them with.

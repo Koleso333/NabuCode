@@ -1,0 +1,2 @@
+.icon, .glyph { display: inline-block; flex: none; }
+.icon > svg, .glyph > svg { display: block; width: 100%; height: 100%; }

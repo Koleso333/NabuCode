@@ -1,4 +1,4 @@
-// Providers with an icon in public/icons/providers, taken from the old GUI's sprite
+// Providers with an icon in src/ui/icons/providers, taken from the old GUI's sprite
 export const providerIcons = new Set([
   "302ai", "abacus", "agentrouter", "aihubmix", "aistudio", "alibaba", "alibaba-cn", "amazon-bedrock", "anthropic", "antigravity", "azure",
   "azure-cognitive-services", "bailing", "baseten", "berget", "cerebras", "chatgpt-account", "chutes", "claude-account", "clauden",

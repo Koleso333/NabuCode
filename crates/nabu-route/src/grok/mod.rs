@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::accounts_file::{AccountStore, AccountsFile};
-use crate::callback::Callback;
+use crate::callback::{Callback, PageColors};
 use crate::models::Route;
 
 const ID: &str = "grok-account";
@@ -205,8 +205,8 @@ impl GrokAccounts {
         })
     }
 
-    pub async fn login(self: &Arc<Self>) -> Result<String, String> {
-        let callback = Callback::bind(&[0], "/callback")
+    pub async fn login(self: &Arc<Self>, colors: Option<PageColors>) -> Result<String, String> {
+        let callback = Callback::bind(&[0], "/callback", colors)
             .await
             .map_err(|error| error.to_string())?;
         let start = oauth::start_login(callback.port).map_err(|error| error.to_string())?;
@@ -240,6 +240,12 @@ impl GrokAccounts {
             }
         }));
         Ok(url)
+    }
+
+    pub fn cancel_login(&self) {
+        if let Some(login) = self.state.lock().unwrap().login.take() {
+            login.abort();
+        }
     }
 
     fn add(&self, credentials: Credentials, email: Option<String>) {
@@ -299,6 +305,11 @@ impl GrokAccounts {
             let this = self.clone();
             tokio::spawn(async move { this.check(Some(&due)).await });
         }
+    }
+
+    pub async fn check_account(&self, label: &str) {
+        let keys: Vec<String> = self.state.lock().unwrap().entries.iter().filter(|e| e.label == label).map(|e| e.key.clone()).collect();
+        self.check(Some(&keys)).await;
     }
 
     pub async fn check_all(&self) {
@@ -417,6 +428,7 @@ impl GrokAccounts {
             ..Default::default()
         };
         Ok(Route {
+            core: None,
             endpoint,
             options,
             account: Some(key),

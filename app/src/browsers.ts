@@ -1,10 +1,10 @@
-import { createStore } from "solid-js/store";
+import { createStore, reconcile } from "solid-js/store";
 import type { BrowserTab } from "@nabu/protocol";
 import { onConnected, onServerEvent, request } from "./server";
 import { dropBrowserView } from "./browser-view";
 import type { SearchEngine } from "./preferences";
 
-// Icons in public/icons/engines
+// Icons in src/ui/icons/engines
 export const searchEngines: Record<SearchEngine, { name: string; url: string }> = {
   google: { name: "Google", url: "https://www.google.com/search?q=%s" },
   bing: { name: "Bing", url: "https://www.bing.com/search?q=%s" },
@@ -64,7 +64,8 @@ export function closeBrowserTab(session: string, id: string) {
 function update(session: string, tabs: BrowserTab[]) {
   const live = new Set(tabs.map(item => item.id));
   for (const item of browserTabsOf(session)) if (!live.has(item.id)) dropBrowserView(item.id);
-  setLists(session, tabs);
+  // Вкладка с тем же id остаётся той же: при загрузке страницы её кнопка не рисуется заново
+  setLists(session, reconcile(tabs, { key: "id" }));
 }
 
 onServerEvent(event => { if (event.type === "browserTabsChanged") update(event.sessionID, event.tabs); });

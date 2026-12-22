@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 
 use crate::accounts_file::Rested;
 use crate::api_keys::{read_switch, write_switch};
-use crate::callback::Callback;
+use crate::callback::{Callback, PageColors};
 
 // Ports allowed as redirect targets for the Antigravity OAuth client.
 const PORTS: [u16; 6] = [51321, 51322, 51323, 51324, 51325, 51326];
@@ -230,11 +230,11 @@ impl Accounts {
     }
 
     /// Starts a browser sign-in and returns its URL; the account arrives later as an event.
-    pub async fn login(self: &Arc<Self>) -> Result<String, String> {
+    pub async fn login(self: &Arc<Self>, colors: Option<PageColors>) -> Result<String, String> {
         if let Some(previous) = self.state.lock().unwrap().login.take() {
             previous.abort();
         }
-        let callback = Callback::bind(&PORTS, "/oauth-callback")
+        let callback = Callback::bind(&PORTS, "/oauth-callback", colors)
             .await
             .map_err(|e| format!("Could not open the sign-in callback: {e}"))?;
         let start = oauth::start_login(&callback.redirect);
@@ -259,6 +259,12 @@ impl Accounts {
         });
         self.state.lock().unwrap().login = Some(task);
         Ok(url)
+    }
+
+    pub fn cancel_login(&self) {
+        if let Some(login) = self.state.lock().unwrap().login.take() {
+            login.abort();
+        }
     }
 
     async fn add(self: &Arc<Self>, account: Account) {
@@ -316,6 +322,10 @@ impl Accounts {
         self.state.lock().unwrap().entries.clear();
         self.save();
         self.changed(true);
+    }
+
+    pub async fn check_account(self: &Arc<Self>, email: &str) {
+        self.check(&[email.to_owned()], false).await;
     }
 
     /// Re-checks every account without a probe request.

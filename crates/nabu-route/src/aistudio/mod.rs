@@ -302,6 +302,11 @@ impl Accounts {
         }
     }
 
+    pub async fn check_account(self: &Arc<Self>, label: &str) {
+        let keys: Vec<String> = self.state.lock().unwrap().entries.iter().filter(|e| e.label == label).map(|e| e.key.clone()).collect();
+        self.check(Some(&keys)).await;
+    }
+
     pub async fn check_all(self: &Arc<Self>) {
         self.check(None).await;
     }
@@ -421,7 +426,7 @@ impl Accounts {
                 Some(until) => soonest = soonest.min(until),
                 None => {
                     let endpoint = AiStudio::endpoint().with_signature_namespace(format!("aistudio:{}", entry.key)).with_plugin(entry.plugin.clone());
-                    return Ok(Route { endpoint, options: GenerateOptions::default(), account: Some(entry.key.clone()) });
+                    return Ok(Route { core: None, endpoint, options: GenerateOptions::default(), account: Some(entry.key.clone()) });
                 }
             }
         }

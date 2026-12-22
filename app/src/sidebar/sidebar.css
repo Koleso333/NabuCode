@@ -1,0 +1,17 @@
+/* Поля 4px со всех сторон. Сверху 5: первый пиксель занимает линия шапки */
+.side { width: var(--sidebar-content-width); height: 100%; padding: 5px 4px 4px; display: flex; flex-direction: column; }
+.side > .row, .side > .row-box { flex: none; }
+/* Под строкой настроек те же 4px, что и по бокам */
+.side-foot { flex: none; padding-top: 6px; }
+.side-foot > .row { margin-bottom: 0; }
+.side-mode { flex: none; display: flex; width: max-content; margin: 0 0 4px; }
+.side-mode-button { height: var(--height-field); padding: 0 10px; gap: 6px; border-radius: var(--round-field); font: var(--type-brand); letter-spacing: -.6px; color: var(--tone-strong); }
+.side-mode-button > .icon { color: var(--tone-dim); opacity: calc(.4 + .6 * var(--hv, 0)); }
+.project-group { display: flow-root; }
+.project-group.drag-slot > .row-box { outline: 1px dashed var(--outline); outline-offset: -1px; border-radius: var(--round-row); }
+.project-group.drag-slot > .row-box > * { visibility: hidden; }
+.drag-ghost { position: fixed; z-index: 50; border-radius: var(--round-row); background: var(--surface); box-shadow: var(--edge-line); pointer-events: none; }
+.side-head { flex: none; height: var(--height-field); display: flex; align-items: center; gap: 8px; margin: 0 0 4px 4px; font: var(--type-title); color: var(--tone-strong); }
+.side-group { flex: none; padding: 14px 10px 6px; font: var(--type-note); color: var(--muted); }
+.side-version { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; font: var(--type-note); font-weight: 500; color: var(--muted); }
+.side-version > span + span { font: var(--type-tiny); }

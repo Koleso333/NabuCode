@@ -101,6 +101,7 @@ impl Convert<ui::ProviderEntry> for route::ProviderEntry {
             accounts: self.accounts,
             enabled: self.enabled,
             failed: self.failed,
+            loading: self.loading,
         }
     }
 }

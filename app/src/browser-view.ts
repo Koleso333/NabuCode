@@ -114,15 +114,16 @@ class BrowserView {
 
   // A page size the model fixed is scaled down to fit the panel, never up
   private draw() {
+    // До первого кадра холст не трогается: его создание задерживает открытие панели
+    const frame = this.frame;
+    if (!frame) return;
     const ratio = devicePixelRatio || 1;
     const width = this.element.clientWidth, height = this.element.clientHeight;
     if (!width || !height) return;
     this.canvas.width = Math.round(width * ratio);
     this.canvas.height = Math.round(height * ratio);
-    const frame = this.frame;
     const context = this.canvas.getContext("2d")!;
     context.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    if (!frame) return;
     const area = this.area.width > 0 ? this.area : { width: frame.width / ratio, height: frame.height / ratio };
     const scale = Math.min(1, width / area.width, height / area.height);
     this.box = { x: Math.round((width - area.width * scale) / 2), y: 0, width: area.width * scale, height: area.height * scale };

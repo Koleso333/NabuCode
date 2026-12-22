@@ -1,8 +1,9 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { tr } from "./i18n";
-import { ConfirmDialog, Dialog, Press } from "./controls";
+import { ConfirmDialog } from "./confirm";
+import { Button, Dialog, lasting, Meter } from "./ui";
 import { preferences, setPreference } from "./preferences";
 import { showFailure } from "./errors";
 import { demoMode } from "./chat/actions";
@@ -95,26 +96,20 @@ const points = (notes: string) => notes.split("\n").filter(line => line.startsWi
 export function UpdateDialogs() {
   const text = () => tr().updates;
   const [aborting, setAborting] = createSignal(false);
+  const update = lasting(found);
+  const shownNotes = lasting(notes);
   return <>
-    <Show when={offered() && found()}>{update => <Dialog title={text().title(update().version)} onClose={() => setOffered(false)}>
-      <p>{text().found(releaseName(update()))}</p>
-      <div class="confirm-actions">
-        <Press label={text().later} class="confirm-button" onClick={() => setOffered(false)}>{text().later}</Press>
-        <button type="button" class="press confirm-button" data-variant="primary" onClick={() => void installUpdate()}>{text().install}</button>
-      </div>
-    </Dialog>}</Show>
-    <Show when={progress() !== null}>
-      <Dialog title={text().installing} onCloseButton={() => setAborting(true)}>
-        <div class="meter update-meter"><div class="meter-fill" style={{ width: `${(progress() ?? 0) * 100}%` }} /></div>
-      </Dialog>
-    </Show>
-    <Show when={aborting()}><ConfirmDialog title={text().abortTitle} description={text().abortDescription} cancel={text().continue} action={text().abort} danger
-      onConfirm={cancelInstall} onClose={() => setAborting(false)} /></Show>
-    <Show when={notes()}>{update => <Dialog title={text().notesTitle(update().version)} onClose={() => setNotes(null)}>
-      <ul class="update-notes"><For each={points(update().notes ?? "")}>{point => <li>{point}</li>}</For></ul>
-      <div class="confirm-actions">
-        <button type="button" class="press confirm-button" data-variant="primary" onClick={() => setNotes(null)}>{text().understood}</button>
-      </div>
-    </Dialog>}</Show>
+    <Dialog open={offered() && !!found()} title={text().title(update()?.version ?? "")} onClose={() => setOffered(false)} actions={<>
+      <Button look="plain" label={text().later} onClick={() => setOffered(false)} />
+      <Button look="primary" label={text().install} onClick={() => void installUpdate()} />
+    </>}>{update() && text().found(releaseName(update()!))}</Dialog>
+    <Dialog open={progress() !== null} title={text().installing} firm closeLabel={tr().common.close} onClose={() => setAborting(true)}>
+      <div class="update-meter"><Meter fraction={progress() ?? 0} /></div>
+    </Dialog>
+    <ConfirmDialog open={aborting()} title={text().abortTitle} description={text().abortDescription} cancel={text().continue} action={text().abort} danger
+      onConfirm={cancelInstall} onClose={() => setAborting(false)} />
+    <Dialog open={!!notes()} title={text().notesTitle(shownNotes()?.version ?? "")} onClose={() => setNotes(null)} actions={<Button look="primary" label={text().understood} onClick={() => setNotes(null)} />}>
+      <ul class="update-notes"><For each={points(shownNotes()?.notes ?? "")}>{point => <li>{point}</li>}</For></ul>
+    </Dialog>
   </>;
 }

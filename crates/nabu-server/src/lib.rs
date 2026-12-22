@@ -125,7 +125,8 @@ impl Server {
                 if blocked { route.pause() } else { route.resume(recheck) }
                 Ok(reply)
             }
-            Request::ProviderLogin { provider, language, timezone } => self.login(&provider, language, timezone).await,
+            Request::ProviderLogin { provider, language, timezone, colors } => self.login(&provider, language, timezone, colors).await,
+            Request::ProviderLoginCancel { provider } => complete(route.cancel_login(&provider)),
             Request::ProviderLoginFinish { provider, code } => complete(route.finish_login(&provider, &code).await),
             Request::ProviderAddKeys { provider, keys } => complete(route.add_keys(&provider, keys)),
             Request::ProviderImportCookies { provider, cookie } => complete(route.import_cookies(&provider, &cookie).await),
@@ -135,6 +136,7 @@ impl Server {
             }
             Request::ProviderRemoveAll { provider } => complete(route.remove(&provider, None, None)),
             Request::ProviderCheckAll { provider } => complete(route.check_all(&provider)),
+            Request::ProviderCheckAccount { provider, email, id } => complete(route.check_account(&provider, &email, id.as_deref())),
             Request::ProviderPreferFree { provider } => Ok(Reply::PreferFree(route.prefer_free(&provider).map_err(failed)?)),
             Request::SetProviderPreferFree { provider, enabled } => complete(route.set_prefer_free(&provider, enabled)),
             Request::ProviderVerification { provider, email } => {
@@ -151,7 +153,7 @@ impl Server {
                 route.set_prefer_free("antigravity", enabled).map_err(failed)?;
                 done
             }
-            Request::AntigravityLogin => self.login("antigravity", None, None).await,
+            Request::AntigravityLogin => self.login("antigravity", None, None, None).await,
             Request::AntigravityRemove { email } => complete(route.remove("antigravity", Some(&email), None)),
             Request::AntigravityRemoveAll => complete(route.remove("antigravity", None, None)),
             Request::AntigravityRefresh => {
@@ -161,14 +163,14 @@ impl Server {
             Request::AntigravityCheckAll => complete(route.check_all("antigravity")),
             Request::ClaudeAccounts => self.accounts("claude-account"),
             Request::ClaudeQuota => Ok(Reply::Quota(route.claude_quota().convert())),
-            Request::ClaudeLogin => self.login("claude-account", None, None).await,
+            Request::ClaudeLogin => self.login("claude-account", None, None, None).await,
             Request::ClaudeLoginFinish { code } => complete(route.finish_login("claude-account", &code).await),
             Request::ClaudeRemove { email } => complete(route.remove("claude-account", Some(&email), None)),
             Request::ClaudeRemoveAll => complete(route.remove("claude-account", None, None)),
             Request::ClaudeCheckAll => complete(route.check_all("claude-account")),
             Request::ChatGptAccounts => self.accounts("chatgpt-account"),
             Request::ChatGptQuota => Ok(Reply::Quota(route.chatgpt_quota().convert())),
-            Request::ChatGptLogin => self.login("chatgpt-account", None, None).await,
+            Request::ChatGptLogin => self.login("chatgpt-account", None, None, None).await,
             Request::ChatGptImportAuth { path } => {
                 route.import_auth(Path::new(&path)).await.map_err(failed)?;
                 done
@@ -183,25 +185,25 @@ impl Server {
             }
             Request::GrokAccounts => self.accounts("grok-account"),
             Request::GrokQuota => Ok(Reply::Quota(route.grok_quota().convert())),
-            Request::GrokLogin => self.login("grok-account", None, None).await,
+            Request::GrokLogin => self.login("grok-account", None, None, None).await,
             Request::GrokRemove { email } => complete(route.remove("grok-account", Some(&email), None)),
             Request::GrokRemoveAll => complete(route.remove("grok-account", None, None)),
             Request::GrokCheckAll => complete(route.check_all("grok-account")),
             Request::ZCodeAccounts => self.accounts("zcode-account"),
             Request::ZCodeQuota => Ok(Reply::Quota(route.zcode_quota().convert())),
-            Request::ZCodeLogin { language, timezone } => self.login("zcode-account", Some(language), Some(timezone)).await,
+            Request::ZCodeLogin { language, timezone } => self.login("zcode-account", Some(language), Some(timezone), None).await,
             Request::ZCodeRemove { email } => complete(route.remove("zcode-account", Some(&email), None)),
             Request::ZCodeRemoveAll => complete(route.remove("zcode-account", None, None)),
             Request::ZCodeCheckAll => complete(route.check_all("zcode-account")),
             Request::WorkBuddyAccounts => self.accounts("workbuddy-account"),
             Request::WorkBuddyCredits => Ok(Reply::Credits(route.workbuddy_credits().convert())),
-            Request::WorkBuddyLogin => self.login("workbuddy-account", None, None).await,
+            Request::WorkBuddyLogin => self.login("workbuddy-account", None, None, None).await,
             Request::WorkBuddyRemove { email } => complete(route.remove("workbuddy-account", Some(&email), None)),
             Request::WorkBuddyRemoveAll => complete(route.remove("workbuddy-account", None, None)),
             Request::WorkBuddyCheckAll => complete(route.check_all("workbuddy-account")),
             Request::DeepAiAccounts => self.accounts("deepai-account"),
             Request::DeepAiCredits => Ok(Reply::Credits(route.deepai_credits().convert())),
-            Request::DeepAiLogin => self.login("deepai-account", None, None).await,
+            Request::DeepAiLogin => self.login("deepai-account", None, None, None).await,
             Request::DeepAiRemove { email, id } => complete(route.remove("deepai-account", Some(&email), id.as_deref())),
             Request::DeepAiRemoveAll => complete(route.remove("deepai-account", None, None)),
             Request::DeepAiCheckAll => complete(route.check_all("deepai-account")),
@@ -437,8 +439,15 @@ impl Server {
         blocking(move || change(&proxies)).await.map(Reply::ProxySettings)
     }
 
-    async fn login(&self, provider: &str, language: Option<String>, timezone: Option<String>) -> Result<Reply, ProtocolError> {
-        let url = self.router.login(provider, language, timezone).await.map_err(failed)?;
+    async fn login(
+        &self,
+        provider: &str,
+        language: Option<String>,
+        timezone: Option<String>,
+        colors: Option<nabu_protocol::LoginColors>,
+    ) -> Result<Reply, ProtocolError> {
+        let colors = colors.map(|c| nabu_route::PageColors { background: c.background, text: c.text });
+        let url = self.router.login(provider, language, timezone, colors).await.map_err(failed)?;
         Ok(Reply::Login(nabu_protocol::LoginStarted { url }))
     }
 

@@ -458,6 +458,10 @@ impl ApiKeyAccounts {
         })
     }
 
+    pub async fn check_account(&self, label: &str) {
+        self.check_keys(|entry| entry.label == label, true).await;
+    }
+
     pub async fn check_all(&self) {
         self.check_keys(|_| true, true).await;
     }
@@ -929,6 +933,7 @@ impl ApiKeyAccounts {
         }
         state.sessions.insert(session.into(), key.clone());
         Ok(Route {
+            core: None,
             endpoint: self.provider.endpoint(&credentials),
             options: self.provider.generate_options(),
             account: Some(key),

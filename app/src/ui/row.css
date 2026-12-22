@@ -1,0 +1,30 @@
+/* 2px между подсветками соседних строк. Поле только снизу: встречные поля схлопнулись бы */
+.row { width: 100%; margin: 0 0 2px; padding: 0 6px 0 10px; gap: 8px; height: var(--height-row); font: var(--type-row); }
+/* Справа место 24px под стрелку или кнопку, до края пластины 3px со всех сторон */
+.row.size-side { height: var(--height-side); padding-right: 3px; font: var(--type-body); }
+.row.size-side > .chevron-turn { width: var(--height-small); height: var(--height-small); align-items: center; justify-content: center; }
+.row.size-small { height: var(--height-small); padding: 0 6px; font: var(--type-small); border-radius: var(--round-small); }
+.row > .icon { color: var(--tone-dim); }
+.row-label, .row-space { flex: 1; }
+.row-space { margin-left: -8px; }
+.row-hint { flex: 0 1 auto; font: var(--type-note); color: var(--muted); }
+.row-image { flex: none; display: block; width: 16px; height: 16px; }
+.row.minor { font: var(--type-small); }
+.row.indent { padding-left: 34px; }
+.row.indent > .spinner { position: absolute; left: 12px; }
+.row.picked, .row.selected { color: var(--tone-strong); }
+.row.picked > .icon, .row.selected > .icon { color: var(--tone-strong); }
+.row.danger, .row.danger > .icon { color: var(--critical); }
+
+.row-box { position: relative; margin: 0 0 2px; }
+.row-box > .row { margin: 0; padding-right: calc(3px + var(--actions) * var(--height-small)); }
+.row-box.tailed > .row { padding-right: 3px; }
+.row-box.tailed > .row > .chevron-turn { margin-left: calc(var(--actions) * var(--height-small)); }
+.row-actions { position: absolute; top: 3px; right: 3px; display: flex; opacity: 0; transition: opacity var(--time-normal) var(--ease); }
+.row-box.tailed > .row-actions { right: calc(3px + var(--height-small)); }
+.row-box:hover > .row-actions, .row-box:has(> .row.selected) > .row-actions, .keyboard-focus .row-actions:focus-within { opacity: 1; }
+
+.chevron-turn { flex: none; display: flex; color: var(--tone-dim); transition: rotate var(--time-slow) var(--ease); }
+.chevron-turn.closed { rotate: -90deg; }
+
+.separator { flex: none; height: 1px; margin: 2px 4px 4px; background: var(--outline); }
