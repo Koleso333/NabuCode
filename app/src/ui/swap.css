@@ -1,0 +1,21 @@
+/* Цвет строки задаёт --ink: из него же проступает и к нему сходится блик */
+.swap { position: relative; display: block; flex: 0 1 auto; min-width: 0; height: 20px; line-height: 20px; white-space: pre; overflow-x: clip; text-overflow: ellipsis;
+  --glow-base: var(--ink); --glow-peak: var(--ink); color: var(--glow-base); transition: --glow-base var(--time-glow) ease-out, --glow-peak var(--time-glow) ease-out; }
+.swap-cell { position: relative; display: inline-block; height: 20px; vertical-align: top; }
+.swap-cell > span { position: absolute; left: calc(-1 * var(--shift, 0px)); top: 0; width: max-content; padding-left: var(--shift, 0px); }
+.swap-probe { position: absolute; width: max-content; visibility: hidden; }
+
+/* Блик: полоса постоянной ширины едет от начала строки. От длины текста она не зависит, --at — где в строке стоит кусок */
+@property --glow-at { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --glow-base { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --glow-peak { syntax: "<color>"; inherits: true; initial-value: transparent; }
+.swap.lit { --glow-base: var(--glow-dim, var(--muted)); --glow-peak: var(--glow-bright, var(--strong)); }
+.swap.glowing { animation: glow 1.6s linear infinite; }
+.swap.glowing .swap-text { background: linear-gradient(90deg, var(--glow-base) 40%, var(--glow-peak) 50%, var(--glow-base) 60%) calc(var(--glow-at) - var(--at, 0px)) 0 / 400px 100%;
+  -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+@keyframes glow { to { --glow-at: 400px; } }
+@media (prefers-reduced-motion: reduce) { .swap.glowing { animation: none; } }
+
+/* Зазор до соседа слева внутри куска: он раздвигается вместе с ним */
+.stretch { flex: none; display: block; height: 20px; margin-left: -8px; }
+.stretch > span { display: block; width: max-content; padding-left: 8px; line-height: 20px; white-space: pre; }

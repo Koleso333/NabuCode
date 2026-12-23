@@ -1,16 +1,30 @@
 import { createEffect, onCleanup } from "solid-js";
 
+/** Ширина строки целиком, вверх до целого, даже если сейчас она сжата местом. */
+export function fullWidth(line: HTMLElement) {
+  const { width, maxWidth, flex } = line.style;
+  Object.assign(line.style, { width: "max-content", maxWidth: "none", flex: "none" });
+  const full = Math.ceil(parseFloat(getComputedStyle(line).width) || 0);
+  Object.assign(line.style, { width, maxWidth, flex });
+  return full;
+}
+
+/** Держит ширину строки целой: пересчёт сразу, по вызову и когда догрузился шрифт. */
+export function fitLine(line: () => HTMLElement) {
+  const fit = () => {
+    const width = fullWidth(line());
+    line().style.width = width ? `${width}px` : "";
+  };
+  document.fonts.addEventListener("loadingdone", fit);
+  onCleanup(() => document.fonts.removeEventListener("loadingdone", fit));
+  return fit;
+}
+
 /** Подпись в одну строку. Ширина текста дробная, поэтому округляется вверх: всё правее стоит на целых пикселях. */
 export function Label(props: { text: string; class?: string }) {
   let label!: HTMLSpanElement;
-  const fit = () => {
-    label.style.width = "";
-    const width = parseFloat(getComputedStyle(label).width);
-    if (width) label.style.width = `${Math.ceil(width)}px`;
-  };
+  const fit = fitLine(() => label);
   createEffect(() => { void props.text; fit(); });
-  document.fonts.addEventListener("loadingdone", fit);
-  onCleanup(() => document.fonts.removeEventListener("loadingdone", fit));
   return <span ref={label} class={`ellipsis ${props.class ?? ""}`}>{props.text}</span>;
 }
 

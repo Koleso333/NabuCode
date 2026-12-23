@@ -1,10 +1,10 @@
 import { createMemo, createRenderEffect, createSignal, For } from "solid-js";
-import { Marked, type Token, type Tokens } from "marked";
-import { escapeHtml, highlight, isLoaded, languageOf } from "./highlight";
+import { Marked, type Token } from "marked";
+import { escapeHtml } from "./languages";
+import { highlight, languageOf } from "./highlight";
 import { copyText } from "./copy";
 import { attachHover } from "../ui/hover";
 import { iconMarkup } from "../ui/icon";
-
 
 const copyIcons = ["copy", "check"].map(name => `<span class="icon ${name}">${iconMarkup(`grid/${name}`)}</span>`).join("");
 
@@ -20,24 +20,28 @@ function lightCopy(event: PointerEvent) {
 
 // Set while the unfinished block renders: it changes on every chunk, so it skips highlighting
 let plainCode = false;
+// Код блока ещё разбирается: такую разметку запоминать рано
+let unpainted = false;
+
+function codeHtml(code: string, lang: string | undefined) {
+  const painted = !plainCode && lang ? highlight(code, lang) : undefined;
+  if (lang && !painted) unpainted = true;
+  return painted ?? `<pre><code>${escapeHtml(code)}</code></pre>`;
+}
 
 const marked = new Marked({
   gfm: true,
   renderer: {
     // Model output is shown as text, never as markup
     html: token => escapeHtml(token.text),
-    code: token => {
-      const lang = languageOf(token.lang);
-      const html = !plainCode && lang && highlight(token.text, lang) || `<pre><code>${escapeHtml(token.text)}</code></pre>`;
-      return `<div class="md-code"><button type="button" class="pressable icon-only size-small md-copy" aria-label="copy">${copyIcons}</button>${html}</div>`;
-    },
+    code: token => `<div class="md-code"><button type="button" class="pressable icon-only size-small md-copy" aria-label="copy">${copyIcons}</button>${codeHtml(token.text, languageOf(token.lang))}</div>`,
     link(token) {
       return `<a href="${escapeHtml(token.href)}" title="${escapeHtml(token.title ?? token.href)}">${this.parser.parseInline(token.tokens)}</a>`;
     },
   },
 });
 
-type Block = { raw: string; tokens: Token[]; langs: string[] };
+type Block = { tokens: Token[] };
 
 const cache = new Map<string, string>();
 const cacheLimit = 600;
@@ -49,16 +53,13 @@ function remember(key: string, html: string) {
   return html;
 }
 
-function codeLanguages(tokens: Token[]) {
-  return tokens.flatMap(token => token.type === "code" ? [languageOf((token as Tokens.Code).lang)].filter((lang): lang is string => !!lang) : []);
-}
-
 function renderBlock(block: Block) {
-  const highlighted = block.langs.length > 0 && block.langs.every(isLoaded);
-  const key = JSON.stringify([highlighted, block.tokens]);
+  const key = JSON.stringify(block.tokens);
   const cached = cache.get(key);
   if (cached !== undefined) return remember(key, cached);
-  return remember(key, marked.parser(block.tokens));
+  unpainted = false;
+  const html = marked.parser(block.tokens);
+  return unpainted ? html : remember(key, html);
 }
 
 // Index of the first token that may still change when more text arrives
@@ -96,7 +97,7 @@ export function Markdown(props: { text: string; live?: boolean; class?: string }
       const done = tokens.slice(0, cut);
       offset += done.reduce((sum, token) => sum + token.raw.length, 0);
       for (const token of done) {
-        if (token.type !== "space") frozen.push({ raw: token.raw, tokens: [token], langs: codeLanguages([token]) });
+        if (token.type !== "space") frozen.push({ tokens: [token] });
       }
       setBlocks([...frozen]);
     }

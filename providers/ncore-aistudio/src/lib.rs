@@ -323,6 +323,13 @@ struct SseState {
     done: bool,
 }
 
+/// The site closed the stream early; keeps what it sent last.
+fn ended(message: &str, chunker: &Chunker) -> TransportError {
+    let mut error = TransportError::cut(message);
+    error.last = Some(chunker.last().into()).filter(|last: &Bytes| !last.is_empty());
+    error
+}
+
 /// Site stream → Gemini SSE events, one per chunk as soon as it closes.
 fn sse(response: HttpResponse, model: String) -> HttpResponse {
     let state = SseState {
@@ -356,7 +363,9 @@ fn sse(response: HttpResponse, model: String) -> HttpResponse {
                 }
                 None => {
                     if s.sent == 0 {
-                        s.ready.push_back(Err(TransportError::new("AI Studio stream ended without a reply")));
+                        s.ready.push_back(Err(ended("AI Studio stream ended without a reply", &s.chunker)));
+                    } else if !s.outcome.finished() {
+                        s.ready.push_back(Err(ended("stream ended before the response was complete", &s.chunker)));
                     } else if s.outcome.cut_off() {
                         s.ready.push_back(Err(TransportError::new(response::CUT_OFF)));
                     }

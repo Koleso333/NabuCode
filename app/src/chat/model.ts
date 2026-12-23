@@ -1,5 +1,5 @@
 import { createStore, produce } from "solid-js/store";
-import type { ModelRef } from "@nabu/protocol";
+import type { ErrorDetails, ModelRef } from "@nabu/protocol";
 import type { Mark } from "../marks";
 
 // Same shapes as the server protocol, so the timeline will not change when the server is plugged in
@@ -11,11 +11,15 @@ export type ToolPart = { id: string; type: "tool"; tool: string; state: ToolStat
 export type RetryPart = { id: string; type: "retry"; attempt: number; max?: number; error: string; next?: number };
 /** A skill or command the person marked in their message. */
 export type MarkPart = { id: string; type: "mark"; mark: Mark };
-export type Part = TextPart | ToolPart | RetryPart | MarkPart;
+/** The error of its message, shown among the steps; made by the timeline, never stored. */
+export type FailurePart = { id: string; type: "failure" };
+export type Part = TextPart | ToolPart | RetryPart | MarkPart | FailurePart;
 
 // image: a URL of the picture itself; frame: the first frame of a video. Files from the server have no File and maybe no size
 /** `path`: a folder, sent as its place on disk rather than copied. */
 export type Attachment = { id: string; file?: File; path?: string; name: string; mime?: string; size?: number; icon: string; image?: string; frame?: string; duration?: number };
+
+export type MessageFailure = { kind: "aborted" | "failed"; message?: string; provider?: string; details?: ErrorDetails };
 
 export type Message = {
   id: string;
@@ -31,7 +35,9 @@ export type Message = {
   sent?: ModelRef;
   /** An answer: the context it filled, and its model as `provider/model`. */
   usage?: { tokens: number; model: string };
-  error?: { kind: "aborted" | "failed"; message?: string };
+  /** Tokens the model wrote, once the provider has counted them. */
+  output?: number;
+  error?: MessageFailure;
 };
 
 export type Question = { question: string; header: string; options: { label: string; description: string }[]; multiple?: boolean };

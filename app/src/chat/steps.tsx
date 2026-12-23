@@ -1,155 +1,179 @@
-import { createEffect, createMemo, createSignal, Index, onCleanup, Show } from "solid-js";
-import { Pressable } from "../ui";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
+import { Arrive, Chevron, FlapFold, Icon, Pressable, staggered, Stretch, Swap } from "../ui";
 import { tr } from "../i18n";
-import { DiffCounts } from "./diff";
-import { Markdown } from "./markdown";
+import { preferences } from "../preferences";
 import { CANCELLED } from "./engine";
-import { isRunning, type Message, type Part, type RetryPart, type ToolPart } from "./model";
-import { paced } from "./pace";
-import { changedFiles, Chevron, Collapse, diffTotal, isOpen, Output, Shimmer, toggleOpen, toolBody, toolLabel, ToolTitle, type ToolLabel } from "./parts";
+import { DiffCounts } from "./diff";
+import { FailureDialog, failureTitle } from "./failure";
+import { isRunning, type FailurePart, type Message, type MessageFailure, type Part, type RetryPart, type TextPart, type ToolPart } from "./model";
+import { hasBody, isOpen, toggleOpen, ToolBody } from "./parts";
+import { changedFiles, diffTotal, failed, stepsPhrase, toolIcon, toolLabel, toolVerb } from "./tools";
+import { Words } from "./words";
 
 export type Item = { part: Part; message: Message };
+export const sameKeys = (a: string[], b: string[]) => a.length === b.length && a.every((key, index) => key === b[index]);
 
-type StepKind = "read" | "search" | "edit" | "shell" | "browser" | "other";
+// Статус за это время уходит ниже, и новая строка раскрывается на пустом месте
+const ROW_DELAY = 70;
+/** Перспектива створки у блока в одну строку. */
+export const ROW_DEPTH = 420;
 
-const stepKinds: Record<string, StepKind> = {
-  read: "read", list: "read", grep: "search", glob: "search", search: "search", fetch: "search",
-  edit: "edit", write: "edit", bash: "shell", powershell: "shell", task: "shell",
-  browser_open: "browser", browser_state: "browser", browser_act: "browser", browser_read: "browser", browser_js: "browser", browser_logs: "browser", browser_tabs: "browser",
+type LineProps = {
+  icon: string; title: string; running?: boolean; tone?: "error" | "retry"; redness?: number;
+  about?: string; mono?: boolean; note?: string; /** late — появилось уже после самой строки */ extra?: (late: boolean) => JSX.Element;
+  /** Что под строкой, если есть что показать */
+  id: string; expandable?: boolean; unfolded?: boolean; onClick?: () => void; children?: JSX.Element;
 };
 
-const kindOf = (part: ToolPart) => stepKinds[part.tool] ?? "other";
-// A call stopped by the user is not an error of the model
-const failed = (part: ToolPart) => part.state.status === "error" && part.state.error !== CANCELLED;
-
-// "Посмотрел 2 файла, искал 2 раза, изменил 1 файл, переподключался 3 раза"; edits count unique files
-function stepsPhrase(tools: ToolPart[], retries: number) {
-  const counts: Record<StepKind, number> = { read: 0, search: 0, edit: 0, shell: 0, browser: 0, other: 0 };
-  const edited = new Set<string>();
-  for (const part of tools) {
-    const kind = kindOf(part);
-    if (kind !== "edit") counts[kind]++;
-    else {
-      const files = changedFiles(part);
-      if (files.length) files.forEach(file => edited.add(file.relativePath));
-      else edited.add(part.state.input.path ?? part.id);
-    }
-  }
-  counts.edit = edited.size;
-  const parts = (Object.keys(counts) as StepKind[]).filter(kind => counts[kind] > 0).map(kind => tr().chat.steps[kind](counts[kind]));
-  if (retries) parts.push(tr().chat.steps.retried(retries));
-  const phrase = parts.join(", ");
-  return phrase.charAt(0).toUpperCase() + phrase.slice(1);
+function StepLine(props: LineProps & { still: boolean }) {
+  const key = () => `row:${props.id}`;
+  const open = () => !!props.expandable && isOpen(key(), props.unfolded);
+  // Что пришло вместе со строкой, показывается с ней, остальное раскрывается само
+  let late = false;
+  onMount(() => { late = true; });
+  return <>
+    <Arrive side="left" still={props.still} delay={ROW_DELAY} depth={ROW_DEPTH}>
+      <Pressable class={`step-row ${props.tone ?? ""}`} style={{ "--redness": `${props.redness ?? 0}%` }} expanded={props.expandable ? open() : undefined}
+        disabled={!props.expandable && !props.onClick} onClick={() => props.onClick ? props.onClick() : toggleOpen(key(), props.unfolded)}>
+        <Icon name={props.icon} />
+        <Swap class="step-title" text={props.title} shimmer={props.running} />
+        <Show when={props.about}>{about => <Swap appear={late} class={`step-about ${props.mono ? "mono" : ""}`} text={about()} />}</Show>
+        <Show when={props.note}>{note => <Swap appear={late} class="step-note" text={note()} />}</Show>
+        {props.extra?.(late)}
+        <Show when={!props.onClick}><span class="step-chevron" classList={{ hidden: !props.expandable }}><Chevron open={open()} /></span></Show>
+      </Pressable>
+    </Arrive>
+    <Show when={props.expandable}><FlapFold open={open()} appear={late || !props.still}><div class="step-body">{props.children}</div></FlapFold></Show>
+  </>;
 }
 
-function stepLabel(part: Part): ToolLabel {
-  return part.type === "tool" ? toolLabel(part) : { title: tr().chat.steps.reasoning };
+function ToolLine(props: { part: ToolPart; still: boolean }) {
+  const label = createMemo(() => toolLabel(props.part));
+  const stopped = () => props.part.state.error === CANCELLED;
+  const note = () => stopped() ? tr().chat.stopped : label().args?.join(" · ");
+  const diff = createMemo(() => props.part.state.status === "error" ? undefined : diffTotal(changedFiles(props.part)));
+  const unfolded = () => props.part.tool === "edit" || props.part.tool === "write" ? preferences.chat.expandEdits
+    : props.part.tool === "bash" || props.part.tool === "powershell" ? preferences.chat.expandCommands : false;
+  const counted = () => !!diff() && diff()!.additions + diff()!.deletions > 0;
+  return <StepLine id={props.part.id} still={props.still} icon={toolIcon(props.part.tool)} title={toolVerb(props.part)} running={isRunning(props.part)}
+    tone={failed(props.part) ? "error" : undefined} about={label().about} mono={label().mono} note={note()} expandable={hasBody(props.part)} unfolded={unfolded()}
+    extra={late => <Show when={counted()}><Stretch appear={late}><DiffCounts additions={diff()!.additions} deletions={diff()!.deletions} /></Stretch></Show>}>
+    <ToolBody part={props.part} />
+  </StepLine>;
 }
 
-// While waiting the seconds to the next attempt tick down; once it went through the row stays as a count
-export function RetryTitle(props: { part: RetryPart; message: Message }) {
-  const live = () => !props.message.completed;
+/** Секунды до следующей попытки, пока её ждём. */
+function secondsLeft(until: () => number | undefined) {
   const [now, setNow] = createSignal(Date.now());
   createEffect(() => {
-    if (!live() || !props.part.next) return;
+    if (!until()) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 250);
     onCleanup(() => clearInterval(timer));
   });
-  const left = () => Math.ceil(((props.part.next ?? 0) - now()) / 1000);
-  const text = () => {
-    const retry = tr().chat.retry;
-    if (!live() && props.message.error?.kind !== "failed") return retry.done(props.part.attempt);
-    const attempt = retry.attempt(props.part.attempt, props.part.max);
-    return live() && left() > 0 ? `${attempt} · ${retry.seconds(left())}` : attempt;
-  };
+  return () => until() ? Math.max(0, Math.ceil((until()! - now()) / 1000)) : 0;
+}
+
+function RetryLine(props: { part: RetryPart; message: Message; live: boolean; still: boolean }) {
+  const live = () => props.live && !props.message.completed;
+  const left = secondsLeft(() => live() ? props.part.next : undefined);
+  const text = () => !live() && props.message.error?.kind !== "failed" ? tr().chat.retry.done(props.part.attempt) : tr().chat.retry.attempt(props.part.attempt, props.part.max);
+  // Без предела попыток строка краснеет с десятой
   const redness = () => props.part.max ? 0 : Math.min(Math.max((props.part.attempt - 10) / 20, 0), 1) * 92;
-  return <span class="tool-label retry-title" style={{ "--redness": `${redness()}%` }}>
-    <span class="tool-title"><Shimmer text={text()} active={live()} /></span>
-  </span>;
+  return <StepLine id={props.part.id} still={props.still} icon="grid/reload" tone="retry" redness={redness()} title={text()} running={live()} expandable={!!props.part.error}
+    extra={late => <Show when={left()}><Stretch appear={late} class="chat-count">{tr().chat.retry.seconds(left())}</Stretch></Show>}>
+    <div class="tool-output"><div class="retry-reason">{props.part.error}</div></div>
+  </StepLine>;
 }
 
-export function RetryReason(props: { text: string }) {
-  return <div class="tool-output"><div class="retry-reason">{props.text}</div></div>;
+function ThoughtLine(props: { part: TextPart; live: boolean; still: boolean }) {
+  return <StepLine id={props.part.id} still={props.still} icon="grid/chat" title={tr().chat.steps.reasoning} running={props.live} expandable={!!props.part.text.trim()}>
+    <Words class="step-thought" text={props.part.text.trim()} live={props.live} />
+  </StepLine>;
 }
 
-function StepRow(props: { item: Item; live: boolean }) {
-  const key = () => `row:${props.item.part.id}`;
-  const tool = () => props.item.part.type === "tool" ? props.item.part : undefined;
-  const retry = () => props.item.part.type === "retry" ? props.item.part : undefined;
-  const thought = () => props.item.part.type === "reasoning" ? props.item.part.text.trim() : "";
-  const body = createMemo(() => {
-    const reason = retry()?.error;
-    if (reason) return () => <RetryReason text={reason} />;
-    const part = tool();
-    if (!part) return undefined;
-    if (part.state.status === "error") return failed(part) ? () => <Output text={part.state.error ?? ""} /> : undefined;
-    return toolBody(part);
-  });
-  const files = () => tool() && tool()!.state.status !== "error" ? changedFiles(tool()!) : [];
-  const diff = createMemo(() => diffTotal(files()));
-  const expandable = () => !!(thought() || body());
-  const open = () => expandable() && isOpen(key());
-  const shownThought = paced(thought, () => props.live);
+function FailureLine(props: { message: Message; failure: MessageFailure; still: boolean }) {
+  const [open, setOpen] = createSignal(false);
+  return <>
+    <StepLine id={props.message.id} still={props.still} icon="grid/alert" tone="error" title={failureTitle(props.failure)} onClick={() => setOpen(true)} />
+    <FailureDialog message={props.message} failure={props.failure} open={open()} onClose={() => setOpen(false)} />
+  </>;
+}
 
-  return <div class="step">
-    <Pressable whole class={`step-row${tool() && failed(tool()!) ? " error" : ""}`} expanded={open()} disabled={!expandable()} onClick={() => toggleOpen(key())}>
-      <Show when={retry()} fallback={<ToolTitle label={stepLabel(props.item.part)} running={!!tool() && isRunning(tool()!)} />}>
-        {part => <RetryTitle part={part()} message={props.item.message} />}
-      </Show>
-      <Show when={expandable()}><Chevron open={open()} /></Show>
-      <Show when={files().length}><DiffCounts additions={diff().additions} deletions={diff().deletions} /></Show>
-    </Pressable>
-    <Show when={open()}>
-      <Show when={thought()} fallback={<div class="step-body">{body()?.()}</div>}><Markdown class="step-thought" text={shownThought()} live={props.live} /></Show>
-    </Show>
+/** waiting — ствол до строки ещё не дорос, last — дорос до неё, passed — ушёл дальше. */
+type Branch = "waiting" | "last" | "passed";
+
+function StepRow(props: { item: Item; live: boolean; still: boolean; next: boolean; branch: Branch; onGrown: () => void }) {
+  const part = <T extends Part>(type: T["type"]) => props.item.part.type === type ? props.item.part as T : undefined;
+  return <div class="step" classList={{ still: props.still }}>
+    <span class="step-rail">
+      <Show when={props.branch !== "waiting"}><i class="step-elbow" /></Show>
+      <Show when={props.next && props.branch !== "waiting"}><i class="step-trunk" classList={{ growing: props.branch === "last" }} onAnimationEnd={() => props.onGrown()} /></Show>
+    </span>
+    <Switch>
+      <Match when={part<ToolPart>("tool")}>{tool => <ToolLine part={tool()} still={props.still} />}</Match>
+      <Match when={part<RetryPart>("retry")}>{retry => <RetryLine part={retry()} message={props.item.message} live={props.live} still={props.still} />}</Match>
+      <Match when={part<TextPart>("reasoning")}>{thought => <ThoughtLine part={thought()} live={props.live} still={props.still} />}</Match>
+      <Match when={part<FailurePart>("failure") && props.item.message.error}>{failure => <FailureLine message={props.item.message} failure={failure()} still={props.still} />}</Match>
+    </Switch>
   </div>;
 }
 
-// Tools and reasoning between two texts, folded into one line
-export function StepsGroup(props: { id: string; items: Item[]; busy: boolean }) {
-  const parts = createMemo(() => props.items.map(item => item.part));
-  const tools = createMemo(() => parts().filter((part): part is ToolPart => part.type === "tool"));
+// Ветки рисуются цепочкой: отвод и следующий ствол ждут, пока ствол дорастёт до строки
+function createBranches(ids: () => string[], ready: boolean, hidden: () => boolean) {
+  const [reached, setReached] = createSignal(ready ? ids().length : 1);
+  const seen = new Set(ready ? ids() : []);
+  // Строки, пришедшие в свёрнутую группу, при раскрытии уже на месте
+  createEffect(() => {
+    if (!hidden()) return;
+    ids().forEach(id => seen.add(id));
+    setReached(Math.max(1, ids().length));
+  });
+  return {
+    wasShown: (id: string) => { const old = seen.has(id); seen.add(id); return old; },
+    at: (index: number): Branch => index >= reached() ? "waiting" : index === reached() - 1 ? "last" : "passed",
+    grownPast: (index: number) => setReached(index + 2),
+  };
+}
+
+/** Всё, что модель делала между двумя текстами: строка с итогом и под ней дерево шагов. Пока идёт работа, группа раскрыта. */
+export function StepsGroup(props: { id: string; items: Item[]; over: boolean; still: boolean }) {
+  const byId = createMemo(() => new Map(props.items.map(item => [item.part.id, item])));
+  const shown = staggered(createMemo(() => props.items.map(item => item.part.id), [], { equals: sameKeys }), props.still);
+  const parts = createMemo(() => shown().flatMap(id => byId().get(id)?.part ?? []));
+  const tools = () => parts().filter((part): part is ToolPart => part.type === "tool");
   const retries = () => parts().reduce((sum, part) => sum + (part.type === "retry" ? part.attempt : 0), 0);
-  const phrase = createMemo(() => stepsPhrase(tools(), retries()));
-  const errors = createMemo(() => tools().filter(failed).length);
-  const latest = () => props.busy ? props.items.at(-1) : undefined;
-  const open = () => isOpen(props.id);
-  return <div class="steps">
-    <Pressable whole class="steps-head" expanded={open()} onClick={() => toggleOpen(props.id)}>
-      <Show when={latest()} fallback={<span class="steps-phrase">{phrase()}<Show when={errors()}>, <span class="steps-errors">{tr().chat.steps.error(errors())}</span></Show></span>}>
-        {item => <Show when={item().part.type === "retry" && item().part as RetryPart} fallback={<ToolTitle label={stepLabel(item().part)} running />}>
-          {part => <RetryTitle part={part()} message={item().message} />}
-        </Show>}
-      </Show>
-      <Chevron open={open()} />
-    </Pressable>
-    <Show when={open()}>
-      <div class="steps-list">
-        <Index each={props.items}>{item => <StepRow item={item()} live={props.busy} />}</Index>
-      </div>
-    </Show>
-  </div>;
-}
-
-// Reads and searches in a row, as one "Посмотрел" line
-export function ContextGroup(props: { id: string; parts: ToolPart[]; busy: boolean }) {
-  const active = () => props.busy || props.parts.some(isRunning);
-  const summary = createMemo(() => {
-    const count = (...tools: string[]) => props.parts.filter(part => tools.includes(part.tool)).length;
-    const items: [number, (n: number) => string][] = [
-      [count("read"), tr().chat.context.read],
-      [count("glob", "grep"), tr().chat.context.search],
-      [count("list"), tr().chat.context.list],
-    ];
-    return items.filter(([n]) => n > 0).map(([n, text]) => text(n)).join(", ");
+  const errors = createMemo(() => {
+    const count = tools().filter(failed).length + parts().filter(part => part.type === "failure").length;
+    return count ? tr().chat.steps.error(count) : "";
   });
-  return <Collapse id={props.id} class="tool context-group"
-    head={<span class="tool-label"><span class="tool-title"><Shimmer text={active() ? tr().chat.context.active : tr().chat.context.done} active={active()} /></span><span class="tool-subtitle">{summary()}</span></span>}>
-    <div class="context-list">
-      <Index each={props.parts}>{part => <Collapse id={`ctx:${part().id}`} class="context-item" head={<ToolTitle label={toolLabel(part())} running={isRunning(part())} />} enabled={!!toolBody(part())}>
-        {toolBody(part())?.()}
-      </Collapse>}</Index>
-    </div>
-  </Collapse>;
+  const phrase = createMemo(() => stepsPhrase(tools(), retries()));
+
+  // Одни рассуждения — без дерева: строка сразу раскрывает их текст
+  const onlyThoughts = createMemo(() => parts().every(part => part.type === "reasoning"));
+  const thoughtKey = () => `row:${props.items[0]?.part.id}`;
+  const open = () => onlyThoughts() ? isOpen(thoughtKey()) : isOpen(props.id, !props.over);
+  const toggle = () => onlyThoughts() ? toggleOpen(thoughtKey()) : toggleOpen(props.id, !props.over);
+  const branches = createBranches(shown, props.still, () => !open() || onlyThoughts());
+  const isLast = (index: number) => index === shown().length - 1;
+
+  return <div class="steps">
+    <Arrive side="left" still={props.still} delay={ROW_DELAY} depth={ROW_DEPTH}>
+      <Pressable class="steps-head" expanded={open()} onClick={toggle}>
+        <Chevron open={open()} />
+        <Swap class={!phrase() && errors() ? "steps-errors" : ""} text={onlyThoughts() ? tr().chat.steps.reasoning : phrase() || errors()} shimmer={!props.over} />
+        <Show when={phrase() && errors()}><Swap appear={!props.still} class="steps-errors after" text={`· ${errors()}`} /></Show>
+      </Pressable>
+    </Arrive>
+    <FlapFold open={open()}>
+      <Show when={onlyThoughts()} fallback={<div class="steps-list"><For each={shown()}>{(id, index) => {
+        const still = branches.wasShown(id);
+        return <Show when={byId().get(id)}>{item => <StepRow item={item()} live={!props.over && isLast(index())} still={still} next={!isLast(index())}
+          branch={branches.at(index())} onGrown={() => branches.grownPast(index())} />}</Show>;
+      }}</For></div>}>
+        <div class="step-body thoughts"><For each={shown()}>{id =>
+          <Words class="step-thought" text={(byId().get(id)?.part as TextPart | undefined)?.text.trim() ?? ""} live={!props.over} />}</For></div>
+      </Show>
+    </FlapFold>
+  </div>;
 }

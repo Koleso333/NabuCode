@@ -23,6 +23,8 @@ pub use network::{Connection, Resolve};
 pub use ncore::core::{codec, Format};
 pub mod types;
 mod execution;
+#[cfg(test)]
+mod refusal_tests;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -35,7 +37,7 @@ pub use callback::PageColors;
 pub use models::{Models, Route};
 pub use execution::*;
 pub use ncore::{AgentHook, CancelToken, Error, LoopEvent, RunStop, Tools, Usage};
-pub use ncore::core::{ir, ProviderError};
+pub use ncore::core::{ir, ErrorKind, ProviderError};
 pub use ncore::rt::{BoxFuture, boxed};
 pub use ncore::cancel::or_cancel;
 

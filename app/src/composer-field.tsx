@@ -144,6 +144,7 @@ function findTrigger(root: HTMLElement): Trigger | undefined {
 export function ComposerField(props: {
   value: Piece[]; onChange: (pieces: Piece[]) => void; onEnter: () => void; onPasteFiles: (data: DataTransfer) => void;
   directory: string; refused: boolean; disabled: boolean; placeholder: string; label: string;
+  maxHeight: number; onHeight: (height: number) => void;
   control: (control: FieldControl) => void; onScroll?: (control: ScrollbarControl) => void;
 }) {
   let field!: HTMLDivElement;
@@ -219,8 +220,13 @@ export function ComposerField(props: {
   const selectionChanged = () => updateTrigger();
   onMount(() => {
     document.addEventListener("selectionchange", selectionChanged);
-    const resizes = new ResizeObserver(followSign);
+    const resizes = new ResizeObserver(() => {
+      props.onHeight(field.offsetHeight);
+      followSign();
+    });
     resizes.observe(field);
+    // The frame around the text grows on after it and carries the sign along
+    resizes.observe(field.parentElement!);
     onCleanup(() => resizes.disconnect());
   });
   onCleanup(() => document.removeEventListener("selectionchange", selectionChanged));
@@ -277,7 +283,6 @@ export function ComposerField(props: {
     else props.onEnter();
   }
 
-  // The field's height follows the text a frame later, so the caret is brought into view after it
   function revealCaret() {
     const line = caretLine();
     if (!line) return;
@@ -336,7 +341,7 @@ export function ComposerField(props: {
   props.control({ focus: () => { field.focus(); caretToEnd(field); }, element: () => field });
 
   return <>
-    <div ref={field} class="composer-field" contentEditable={!props.disabled} role="textbox" aria-multiline="true" aria-label={props.label}
+    <div ref={field} class="composer-field" style={{ "max-height": `${props.maxHeight}px` }} contentEditable={!props.disabled} role="textbox" aria-multiline="true" aria-label={props.label}
       classList={{ empty: empty(), refused: props.refused }} data-placeholder={props.placeholder} spellcheck={false}
       onInput={input} onKeyDown={keyDown} onPaste={paste} onScroll={followSign} onBlur={() => setTrigger(undefined)}
       onPointerOver={pointerOver} onPointerLeave={() => setHovered(undefined)} />

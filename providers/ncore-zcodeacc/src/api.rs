@@ -208,7 +208,8 @@ pub(crate) async fn json_response(response: HttpResponse) -> Result<Value, CallE
         let code = value["code"].as_i64();
         return Err(CallError {
             error: fail(format!(
-                "ZCode account request failed (HTTP {status}, code {code:?})"
+                "ZCode account request failed (HTTP {status}, code {code:?}): {}",
+                value["msg"].as_str().unwrap_or("no message")
             )),
             delay: retry,
         });

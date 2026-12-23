@@ -1,0 +1,4 @@
+.flap-fold, .flap-sheet { min-width: 0; }
+.flap-sheet { display: flow-root; }
+/* Только по высоте: подсветки строк выходят за край и вширь не режутся */
+.flap-fold.moving { overflow-y: clip; }

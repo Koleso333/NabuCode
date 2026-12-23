@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { tr } from "./i18n";
 import { IconButton, Menu, Tab, TabStrip, type MenuEntry, type Point } from "./ui";
 import { showFailure } from "./errors";
@@ -6,7 +6,7 @@ import { openingTerminal, activeTerminal, closeTerminal, openTerminal, setTermin
 import { terminalView } from "./terminal-view";
 
 /** The bottom panel of a project's terminals: tabs over the screen of the shown one. */
-export function TerminalPanel(props: { directory: string; left: number; height: number; onHeight: (height: number) => void; onHide: () => void }) {
+export function TerminalPanel(props: { directory: string; left: number; height: number; visible: number; edge: number; sidebarEdge: number; leaving: boolean; motion: JSX.CSSProperties; onHeight: (height: number) => void; onHide: () => void }) {
   const text = () => tr().terminal;
   const list = () => terminalsOf(props.directory);
   const active = () => activeTerminal(props.directory);
@@ -59,7 +59,8 @@ export function TerminalPanel(props: { directory: string; left: number; height: 
     setMenu({ x: box.right - 234, y: box.bottom + 4, owner: button });
   };
 
-  return <section class="terminal-panel" classList={{ "beside-sidebar": props.left > 0 }} style={{ left: `${props.left}px`, height: `${props.height}px` }}>
+  return <section class="terminal-panel" classList={{ "beside-sidebar": props.left > 0 }} inert={props.leaving} style={{ "--top-edge": props.edge, "--left-edge": props.sidebarEdge, left: `${props.left}px`, height: `${props.visible}px` }}>
+    <div class="terminal-sheet" style={{ height: `${props.height}px`, ...props.motion }}>
     <div class="terminal-resize" onPointerDown={startResize} />
     <div class="terminal-bar">
       <TabStrip class="terminal-tabs" selected={active()?.id}>
@@ -74,6 +75,7 @@ export function TerminalPanel(props: { directory: string; left: number; height: 
       <IconButton icon="grid/minus" label={text().hide} onClick={props.onHide} />
     </div>
     <div ref={screen} class="terminal-screens" />
+    </div>
     <Menu at={menu()} label={text().more} entries={entries()} onClose={() => setMenu(undefined)} />
   </section>;
 }

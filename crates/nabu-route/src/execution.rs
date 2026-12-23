@@ -17,6 +17,12 @@ impl Models {
         }).await
     }
 
+    /// Runs `future` and tells which account its last request went through.
+    pub async fn watch_account<T>(&self, future: impl Future<Output = T>) -> (T, Option<String>) {
+        let (output, account, _) = crate::network::track(future).await;
+        (output, account)
+    }
+
     pub async fn generate(&self, route: &Route, request: &ir::Request, cancel: &CancelToken) -> Result<Generation, Error> {
         self.core_of(route).generate(&route.endpoint, request, &route.options, cancel).await
     }
@@ -62,10 +68,6 @@ impl RoutedAgent<'_> {
         };
         self.agent.run(request, options)
     }
-}
-
-pub fn keep_failover_error(provider: &str) -> bool {
-    matches!(provider, "agentrouter" | "gemini" | "claudeaccchat")
 }
 
 pub fn preserves_reasoning(model: &str, provider: &str) -> bool {

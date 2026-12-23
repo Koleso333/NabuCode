@@ -5,7 +5,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const src = join(dirname(fileURLToPath(import.meta.url)), "../src");
-const LEGACY = new Set(["controls.tsx", "panel.tsx", "styles.css", "chat/chat.css", "chat/markdown.tsx"]);
+const LEGACY = new Set(["controls.tsx", "panel.tsx", "styles.css", "chat/markdown.tsx"]);
 
 const SCREEN = [
   [/<(button|svg|dialog)\b/, "своя кнопка, окно или рисунок: взять из src/ui"],
@@ -20,7 +20,7 @@ const STYLE = [
   [/transition:.*\d(ms|s)\b/, "длительность не из шкалы"],
   [/(color|background|box-shadow|border)[\w-]*:[^;]*(#[0-9a-f]{3,8}\b|\brgba?\((?!0 0 0))/i, "цвет не из темы"],
 ];
-const SCREEN_STYLE = [[/:hover/, "своя подсветка: её ведёт Pressable"], [/url\(/, "картинка файлом: первый кадр будет пустым"]];
+const SCREEN_STYLE = [[/:hover.*(background|box-shadow|filter)/, "своя подсветка: её ведёт Pressable"], [/url\(/, "картинка файлом: первый кадр будет пустым"]];
 
 const files = readdirSync(src, { recursive: true }).map(name => name.replaceAll("\\", "/")).filter(name => /\.(tsx|css)$/.test(name));
 const problems = [];

@@ -49,6 +49,8 @@ export const panelOffline = () => searched() && (!servers().length || ["reconnec
 
 /** Starts the search and repeats it while the panel is offline, so a started NabuCode is picked up. */
 export function startPanel() {
+  // Without a layer Chrome tints the letters' edges, and they flick when a turned block comes to rest; the app has a flag for it
+  document.documentElement.style.willChange = "transform";
   void findServers();
   setInterval(() => { if (panelOffline()) void findServers(); }, 3000);
 }

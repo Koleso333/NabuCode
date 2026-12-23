@@ -7,6 +7,7 @@ use std::sync::{Arc, RwLock};
 use crate::types::{
     Account, AccountStatus, Credits, Event, ModelKey, ProviderAuth, ProviderEntry, Quota, UsageBar, UsageUnit,
 };
+use crate::types::{ModelRef, Refusal, RefusedAccount};
 use serde::{Deserialize, Serialize};
 
 use crate::{Router, api_keys::ApiKeyAccounts};
@@ -58,6 +59,22 @@ impl Handle {
             Self::WorkBuddy(p) => p.list(),
             Self::DeepAi(p) => p.list(),
             Self::CoArena(p) | Self::Keys(p) => p.list(),
+        }
+    }
+
+    /// Why the working account behind `key` cannot take `model`.
+    fn refusal(&self, key: &str, model: &ModelRef) -> Option<Refusal> {
+        match self {
+            Self::Antigravity(p) => p.refusal(key, model),
+            Self::Claude(p) => p.refusal(key, model),
+            Self::ClaudeAccChat(p) => p.refusal(key, model),
+            Self::ChatGpt(p) => p.refusal(key, model),
+            Self::ZCode(p) => p.refusal(key, model),
+            Self::Grok(p) => p.refusal(key, model),
+            Self::AiStudio(p) => p.refusal(key, model),
+            Self::WorkBuddy(p) => p.refusal(key, model),
+            Self::DeepAi(p) => p.refusal(key, model),
+            Self::CoArena(p) | Self::Keys(p) => p.refusal(key, model),
         }
     }
 
@@ -417,25 +434,60 @@ fn event_provider(event: &Event) -> Option<(&'static str, Option<&str>)> {
     })
 }
 
-impl Router {
+impl crate::Models {
     pub(crate) fn handle_of(&self, provider: &str) -> Option<Handle> {
         Some(match provider {
-            "antigravity" => Handle::Antigravity(self.models.antigravity.clone()),
-            "claude-account" => Handle::Claude(self.models.claude.clone()),
-            "claudeaccchat" => Handle::ClaudeAccChat(self.models.claudeaccchat.clone()),
-            "chatgpt-account" => Handle::ChatGpt(self.models.chatgpt.clone()),
-            "zcode-account" => Handle::ZCode(self.models.zcode.clone()),
-            "grok-account" => Handle::Grok(self.models.grok.clone()),
-            "aistudio" => Handle::AiStudio(self.models.aistudio.clone()),
-            "workbuddy-account" => Handle::WorkBuddy(self.models.workbuddy.clone()),
-            "deepai-account" => Handle::DeepAi(self.models.deepai.clone()),
-            "coarena" => Handle::CoArena(self.models.coarena.clone()),
-            "agentrouter" => Handle::Keys(self.models.agentrouter.clone()),
-            "clauden" => Handle::Keys(self.models.clauden.clone()),
-            "gemini" => Handle::Keys(self.models.gemini.clone()),
-            "nvidiabuild" => Handle::Keys(self.models.nvidia_build.clone()),
+            "antigravity" => Handle::Antigravity(self.antigravity.clone()),
+            "claude-account" => Handle::Claude(self.claude.clone()),
+            "claudeaccchat" => Handle::ClaudeAccChat(self.claudeaccchat.clone()),
+            "chatgpt-account" => Handle::ChatGpt(self.chatgpt.clone()),
+            "zcode-account" => Handle::ZCode(self.zcode.clone()),
+            "grok-account" => Handle::Grok(self.grok.clone()),
+            "aistudio" => Handle::AiStudio(self.aistudio.clone()),
+            "workbuddy-account" => Handle::WorkBuddy(self.workbuddy.clone()),
+            "deepai-account" => Handle::DeepAi(self.deepai.clone()),
+            "coarena" => Handle::CoArena(self.coarena.clone()),
+            "agentrouter" => Handle::Keys(self.agentrouter.clone()),
+            "clauden" => Handle::Keys(self.clauden.clone()),
+            "gemini" => Handle::Keys(self.gemini.clone()),
+            "nvidiabuild" => Handle::Keys(self.nvidia_build.clone()),
             _ => return None,
         })
+    }
+
+    /// How the person knows the account behind `key`: its email or the end of its key.
+    pub fn account_name(&self, provider: &str, key: &str) -> Option<String> {
+        let name = match self.handle_of(provider) {
+            Some(handle) => handle.details().into_iter().find(|row| row.key == key)?.account.email,
+            None => self.custom.get(provider).ok()?.keys.into_iter().find(|row| row.id == key)?.hint,
+        };
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// Why each account of the provider refuses `model`; empty when one of them could take it.
+    pub fn refusals(&self, model: &ModelRef) -> Vec<RefusedAccount> {
+        let Some(handle) = self.handle_of(&model.provider_id) else {
+            return Vec::new();
+        };
+        let refusal = |row: crate::types::AccountDetails| {
+            let why = if row.account.enabled {
+                // The refusal of this very model says more than the limit of the whole account
+                match (Refusal::of_status(&row.account.status), handle.refusal(&row.key, model)) {
+                    (Some(Refusal::Limit { .. }), Some(own @ Refusal::Limit { .. })) => own,
+                    (status, own) => status.or(own)?,
+                }
+            } else {
+                Refusal::Disabled
+            };
+            Some(RefusedAccount { name: row.account.email, why })
+        };
+        handle.details().into_iter().map(refusal).collect::<Option<_>>().unwrap_or_default()
+    }
+}
+
+impl Router {
+    pub(crate) fn handle_of(&self, provider: &str) -> Option<Handle> {
+        self.models.handle_of(provider)
     }
 
     fn known(&self, provider: &str) -> Result<Handle, String> {

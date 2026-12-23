@@ -7,13 +7,16 @@ const dropInlineScripts: Plugin = {
   transformIndexHtml: html => html.replace(/<script>[\s\S]*?<\/script>\s*/g, ""),
 };
 
+// Воркер подсветки грузит языки по одному: нужны модули, а не один склеенный файл
+const worker = { format: "es" } as const;
+
 export default defineConfig(({ mode }) => mode === "panel" ? {
   // The side panel of the Chrome extension: assets are found next to its page
   plugins: [solid(), dropInlineScripts],
-  base: "./",
+  base: "./", worker,
   build: { outDir: "build/panel", emptyOutDir: true },
 } : {
-  plugins: [solid()],
+  plugins: [solid()], worker,
   clearScreen: false,
   build: { outDir: "build/ui" },
   server: {

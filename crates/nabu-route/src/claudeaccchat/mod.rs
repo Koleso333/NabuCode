@@ -236,6 +236,11 @@ impl Accounts {
             .collect()
     }
 
+    /// Why the account behind `key` cannot take `model` though it works.
+    pub(crate) fn refusal(&self, key: &str, model: &crate::types::ModelRef) -> Option<crate::types::Refusal> {
+        self.entries.lock().unwrap().iter().find(|entry| entry.key == key).and_then(|entry| crate::types::Refusal::of_models(&entry.models, model))
+    }
+
     pub(crate) fn details(&self) -> Vec<crate::types::AccountDetails> {
         self.entries
             .lock()
@@ -1035,8 +1040,9 @@ fn current_status(entry: &Entry) -> AccountStatus {
         .is_some_and(|t| t > chrono::Utc::now().timestamp())
         || active_quota(&saved).iter().any(|q| q.remaining <= 0.0)
     {
-        AccountStatus::Limit {
-            message: "Claude Chat quota exhausted; waiting for reset".into(),
+        match &entry.status {
+            AccountStatus::Limit { message } => AccountStatus::Limit { message: message.clone() },
+            _ => AccountStatus::Limit { message: "Claude Chat quota exhausted; waiting for reset".into() },
         }
     } else {
         AccountStatus::Work

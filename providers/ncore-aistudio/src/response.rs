@@ -19,6 +19,12 @@ const FINISH: [&str; 12] = [
     "UNEXPECTED_TOOL_CALL",
 ];
 
+/// Why the site refused the prompt, by its number.
+const BLOCKED: [&str; 6] = ["BLOCK_REASON_UNSPECIFIED", "SAFETY", "OTHER", "BLOCKLIST", "PROHIBITED_CONTENT", "IMAGE_SAFETY"];
+
+/// Text between chunks kept for errors.
+const TAIL_LIMIT: usize = 4096;
+
 /// Cuts complete chunks out of the streamed `[[chunk, chunk, ...]]` text as soon as each one closes.
 #[derive(Default)]
 pub(crate) struct Chunker {
@@ -28,9 +34,18 @@ pub(crate) struct Chunker {
     start: Option<usize>,
     in_string: bool,
     escaped: bool,
+    /// The last whole chunk and what came after it, as the site sent them.
+    last: Vec<u8>,
+    /// Bytes in `last` past the chunk.
+    outside: usize,
 }
 
 impl Chunker {
+    /// The end of the stream so far, with the chunk it broke off in.
+    pub fn last(&self) -> Vec<u8> {
+        [&self.last[..], &self.buf[..self.buf.len().min(TAIL_LIMIT)]].concat()
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Vec<Value>, String> {
         self.buf.extend_from_slice(bytes);
         let mut done = Vec::new();
@@ -56,8 +71,14 @@ impl Chunker {
                 {
                     let chunk = serde_json::from_slice(&self.buf[start..=self.pos]).map_err(|e| format!("AI Studio chunk: {e}"))?;
                     done.push(chunk);
+                    self.last = self.buf[start..self.pos].to_vec();
+                    self.outside = 0;
                 }
                 self.depth = self.depth.saturating_sub(1);
+            }
+            if self.start.is_none() && self.outside < TAIL_LIMIT {
+                self.outside += 1;
+                self.last.push(c);
             }
             self.pos += 1;
         }
@@ -72,8 +93,12 @@ impl Chunker {
     }
 }
 
-/// `[candidates, null, usage, ...]` → Gemini response chunk; `None` for service chunks without candidates.
+/// `[candidates, prompt feedback, usage, ...]` → Gemini response chunk; `None` for service chunks without candidates.
 pub(crate) fn chunk(raw: &Value, model: &str) -> Option<Value> {
+    if let Some(reason) = raw[1][0].as_u64().filter(|reason| *reason > 0 && !raw[0].is_array()) {
+        let reason = BLOCKED.get(reason as usize).copied().unwrap_or("OTHER");
+        return Some(json!({"promptFeedback": {"blockReason": reason}, "modelVersion": model, "siteAnswer": raw}));
+    }
     let candidates = raw.get(0)?.as_array()?;
     let candidates: Vec<Value> = candidates
         .iter()
@@ -146,9 +171,16 @@ impl Outcome {
             let text = part["thought"] != true && part["text"].as_str().is_some_and(|t| !t.is_empty());
             self.answered |= text || part.get("functionCall").is_some();
         }
+        if let Some(reason) = chunk["promptFeedback"]["blockReason"].as_str() {
+            self.finish = Some(reason.to_owned());
+        }
         if let Some(finish) = chunk["candidates"][0]["finishReason"].as_str() {
             self.finish = Some(finish.to_owned());
         }
+    }
+
+    pub fn finished(&self) -> bool {
+        self.finish.is_some()
     }
 
     /// Thoughts only, then MAX_TOKENS: the reply or tool call was cut and the site dropped it.

@@ -85,7 +85,7 @@ fn bounded(
                     state.done = true;
                 }
                 None => {
-                    state.ready.push_back(Err(TransportError::new(
+                    state.ready.push_back(Err(TransportError::cut(
                         "Codex stream ended before a terminal event",
                     )));
                     state.done = true;

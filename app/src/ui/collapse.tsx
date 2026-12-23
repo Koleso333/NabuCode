@@ -19,12 +19,13 @@ export function Collapse(props: { open: boolean; children: JSX.Element }) {
   createEffect(on(() => props.open, open => {
     if (open) setMounted(true);
     motion?.stop();
-    box.style.overflow = "clip";
+    // Только по высоте: подсветки строк выходят за край блока
+    box.style.overflowY = "clip";
     place(progress);
     const current = motion = animate(progress, open ? 1 : 0, { ...SPRING, onUpdate: place });
     void current.finished.then(() => {
       if (motion !== current) return;
-      box.style.overflow = box.style.height = box.style.opacity = "";
+      box.style.overflowY = box.style.height = box.style.opacity = "";
       if (!open) setMounted(false);
     });
   }, { defer: true }));

@@ -1,4 +1,4 @@
-.ellipsis { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ellipsis { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .button { height: var(--height-row); padding: 0 12px; gap: 6px; justify-content: center; font: var(--type-small); color: var(--tone-strong); }
 .button.plain { color: var(--tone-plain); }

@@ -108,6 +108,11 @@ impl ClaudeAccounts {
             .collect()
     }
 
+    /// Why the account behind `key` cannot take `model` though it works.
+    pub(crate) fn refusal(&self, key: &str, model: &crate::types::ModelRef) -> Option<crate::types::Refusal> {
+        self.state.lock().unwrap().entries.iter().find(|entry| entry.key == key).and_then(|entry| crate::types::Refusal::of_models(&entry.models, model))
+    }
+
     pub(crate) fn details(&self) -> Vec<crate::types::AccountDetails> {
         let state = self.state.lock().unwrap();
         state
@@ -585,5 +590,18 @@ fn no_account(entries: &[Entry]) -> String {
         "Every Claude account with this model is at its limit".into()
     } else {
         "No working Claude account has this model".into()
+    }
+}
+
+#[cfg(test)]
+impl ClaudeAccounts {
+    /// A working account with one model, for tests; returns its key.
+    pub(crate) fn seed(&self, model: Model) -> String {
+        let key = "claude".to_owned();
+        let mut entry = entry(&self.file, key.clone(), Some("claude@example.test".into()));
+        entry.models = vec![model];
+        entry.status = AccountStatus::Work;
+        self.state.lock().unwrap().entries.push(entry);
+        key
     }
 }

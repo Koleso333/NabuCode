@@ -43,22 +43,26 @@ button { -webkit-tap-highlight-color: transparent; }
 .title-left > .icon-only { width: 31px; height: 22px; border-radius: 5px; }
 .title-left { position: absolute; left: 9px; top: 7px; display: flex; gap: 11px; }
 
-.sidebar { position: absolute; top: calc(var(--height-bar) - 1px); bottom: 0; left: 0; width: var(--sidebar-width); overflow: hidden; }
+.sidebar { position: absolute; top: calc(var(--height-bar) - 1px); bottom: 0; left: 0; width: var(--sidebar-content-width); overflow: hidden; }
 .sidebar.collapsed { visibility: hidden; pointer-events: none; }
 .composer-field::-webkit-scrollbar { display: none; }
 .reordering, .reordering * { cursor: grabbing !important; user-select: none; }
 .sidebar-resize { position: absolute; z-index: 25; top: var(--height-bar); bottom: 0; width: 6px; cursor: col-resize; touch-action: none; }
 
-
+/* How bright a panel's line is. Not inherited: otherwise a moving panel would restyle the whole chat on every frame */
+@property --left-edge { syntax: "<number>"; inherits: false; initial-value: 1; }
+@property --right-edge { syntax: "<number>"; inherits: false; initial-value: 1; }
+@property --top-edge { syntax: "<number>"; inherits: false; initial-value: 1; }
 .workspace { container-type: inline-size; position: absolute; top: calc(var(--height-bar) - 1px); bottom: 0; right: 0; overflow: hidden; background: var(--workspace); border-radius: 0;
   --left: 0px; --right: 0px; --bottom: 0px;
-  --frame: inset 0 1px 0 var(--outline), inset var(--left) 0 0 var(--outline), inset calc(-1 * var(--right)) 0 0 var(--outline), inset 0 calc(-1 * var(--bottom)) 0 var(--outline);
+  --frame: inset 0 1px 0 var(--outline), inset var(--left) 0 0 color-mix(in srgb, var(--outline) calc(var(--left-edge) * 100%), transparent), inset calc(-1 * var(--right)) 0 0 color-mix(in srgb, var(--outline) calc(var(--right-edge) * 100%), transparent);
   box-shadow: var(--frame); }
 /* The outline only parts the chat from what stands next to it; at the window edge the system border is enough */
 .workspace.sidebar-open { --left: 1px; }
 .workspace.files-open { --right: 1px; }
 .workspace.terminal-open { --bottom: 1px; }
-.workspace.sidebar-open { border-top-left-radius: 10px; }
+/* Worked out in place: a variable that changes while a panel moves would restyle the whole chat on every frame */
+.workspace { --composer-left: round(down, (100% - var(--composer-width)) / 2, 1px); --composer-right: calc(100% - var(--composer-width) - var(--composer-left)); }
 .workspace { --footer-height: 24px; --input-bottom: calc(15px + var(--footer-height)); }
 .workspace.compact-footer { --footer-height: 51px; }
 .workspace.home { --input-bottom: clamp(calc(15px + var(--footer-height)), round(down, calc(50% + 28px - var(--field-height)), 1px), calc(100% - var(--field-height) - var(--tray-height) - 8px)); }
@@ -107,14 +111,15 @@ button { -webkit-tap-highlight-color: transparent; }
 .send-button { color: var(--strong); transition: color .18s cubic-bezier(.22,1,.36,1); }
 .send-button:disabled { color: var(--muted); }
 .composer > .send-button { right: -47px; }
-.composer-editor { position: absolute; left: 11px; right: 11px; top: calc(9px + var(--queue-height)); bottom: 9px; }
+/* The text takes its full height at once and the growing frame uncovers it: squeezed into the frame, it would scroll */
+.composer-editor { position: absolute; left: 11px; right: 11px; top: calc(9px + var(--queue-height)); bottom: 0; overflow-y: clip; }
 /* Rows sit 5px inside the field: the corner icon centers under +, the text starts with the typed text, × centers over send */
 .queue-rows { position: absolute; left: 5px; right: 5px; top: 5px; height: calc(var(--queue-height) - 9px); display: flex; flex-direction: column; gap: 4px; overflow-y: auto; scrollbar-width: none; }
 .queue-row { flex: none; height: 28px; padding: 0 2px 0 6px; display: flex; align-items: center; gap: 2px; border-radius: 5px; background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); font-size: 13px; }
 .queue-row > .icon { flex: none; margin-right: 7px; color: var(--muted); }
 .queue-text { flex: 1; min-width: 0; padding-right: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 3px on the left so a mark's pad at a line's start isn't cut off, without moving the text */
-.composer-field { width: calc(100% + 3px); height: 100%; margin-left: -3px; padding: 0 0 0 3px; overflow-y: auto; outline: 0; color: var(--strong); font-size: 17px; line-height: 21px; font-weight: 400; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: none; cursor: text; }
+.composer-field { width: calc(100% + 3px); min-height: 21px; margin-left: -3px; padding: 0 0 0 3px; overflow-y: auto; outline: 0; color: var(--strong); font-size: 17px; line-height: 21px; font-weight: 400; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: none; cursor: text; }
 .composer-field.empty::before { content: attr(data-placeholder); position: absolute; color: var(--muted); pointer-events: none; }
 .composer-field[contenteditable="false"] { cursor: default; }
 /* Skill and command marks: the classic look tints the text, Difference inverts what is under it.
@@ -141,8 +146,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .scroll-track { position: absolute; width: 4px; opacity: 0; transition: opacity 90ms ease-out; pointer-events: none; }
 .scroll-track.visible { opacity: 1; pointer-events: auto; }
 .scroll-thumb { position: absolute; width: 4px; border-radius: 4px; background: var(--muted); }
-.composer-scroll { top: 1px; right: 1px; bottom: 1px; }
-.composer-mirror { position: absolute; left: -10000px; top: 0; width: calc(var(--composer-width) - 116px); height: auto; min-height: 21px; max-height: 315px; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 17px; line-height: 21px; font-weight: 400; visibility: hidden; }
+.composer-scroll { top: 1px; right: 1px; bottom: 10px; }
 .composer-controls { position: absolute; left: calc(var(--composer-left) + 47px); right: calc(var(--composer-right) + 47px); bottom: calc(var(--input-bottom) - 8px - var(--footer-height)); height: var(--footer-height); display: flex; align-items: center; gap: 2px; font-size: 15px; line-height: 20px; font-weight: 400; color: var(--text); }
 .composer-controls .press { height: 24px; padding: 0 8px; gap: 6px; border-radius: 6px; }
 .project-chip, .controls-right { min-width: 0; display: flex; align-items: center; gap: 2px; }
@@ -166,7 +170,6 @@ button { -webkit-tap-highlight-color: transparent; }
 .selector-row { width: 100%; height: 28px; justify-content: flex-start; padding: 0 6px; gap: 6px; color: var(--strong); font-size: 17px; }
 .selector-row > .glyph:last-child { margin-left: auto; }
 
-
 .update-meter { padding: 12px 0 4px; }
 .update-meter .meter-fill { background: var(--strong); }
 .update-notes { margin: 0; padding-left: 18px; }
@@ -179,27 +182,16 @@ button { -webkit-tap-highlight-color: transparent; }
 .server-toast .press[data-variant="primary"] { color: var(--on-primary); }
 .server-details { position: absolute; top: 44px; left: 0; min-width: 100%; max-width: min(640px, calc(100vw - 48px)); max-height: 240px; overflow: auto; padding: 10px 12px; border-radius: 8px; color: var(--text); font: 12px/17px 'Geist Mono', monospace; white-space: pre-wrap; }
 
-
 /* Keep scrolled settings above the workspace's terminal divider. */
 .settings-panel { position: absolute; inset: 1px 0 var(--bottom) var(--left); }
-.settings-page-head { position: sticky; top: 0; z-index: 2; padding: 24px 0 28px; display: flex; flex-direction: column; gap: 16px; background: linear-gradient(to bottom, var(--workspace) calc(100% - 24px), transparent); }
-.settings-page-title { min-height: 28px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.settings-page-title h2 { margin: 0; color: var(--strong); font-size: 16px; font-weight: 500; line-height: 20px; }
-.settings-page-body { display: flex; flex-direction: column; gap: 32px; }
-/* Ids, addresses and paths have no spaces to break at */
-/* The switch stays by the name however long the row is */
-/* Two lines of the text, the rest fades out */
-/* Custom provider page */
-/* The fields go under the name when the row is too narrow for both */
 
-
-
-
-
-
-.terminal-panel { position: absolute; right: 0; bottom: 0; display: flex; flex-direction: column; background: var(--workspace); }
-.terminal-panel.beside-sidebar { box-shadow: inset 1px 0 0 var(--outline); }
-.terminal-panel.beside-sidebar > .terminal-bar { padding-left: 5px; }
+/* The panel itself stands still in the room it takes, only the sheet moves */
+.terminal-panel { position: absolute; z-index: 5; right: 0; bottom: 0; background: var(--workspace); }
+/* One line over everything that stands above: the chat, the files and the browser */
+.terminal-panel::before { content: ""; position: absolute; top: -1px; left: 0; right: 0; height: min(1px, 100%); --top-edge: inherit; background: color-mix(in srgb, var(--outline) calc(var(--top-edge) * 100%), transparent); }
+.terminal-sheet { position: absolute; inset: auto 0 0; display: flex; flex-direction: column; }
+.terminal-panel.beside-sidebar { box-shadow: inset 1px 0 0 color-mix(in srgb, var(--outline) calc(var(--left-edge) * 100%), transparent); }
+.terminal-panel.beside-sidebar .terminal-bar { padding-left: 5px; }
 .terminal-resize { position: absolute; top: -3px; left: 0; right: 0; height: 5px; z-index: 2; cursor: ns-resize; }
 .terminal-bar { display: flex; flex: none; align-items: center; gap: 4px; height: 37px; padding: 0 4px; border-bottom: 1px solid var(--outline); }
 .terminal-tabs > .tab { width: 132px; }
@@ -212,7 +204,6 @@ button { -webkit-tap-highlight-color: transparent; }
 .terminal-screen .xterm-viewport::-webkit-scrollbar { display: none; }
 .terminal-screen .xterm-scrollable-element > .shadow { display: none; }
 
-.workspace.files-open { border-top-right-radius: 10px; }
 .files-panel { position: absolute; z-index: 5; top: calc(var(--height-bar) - 1px); right: 0; padding: 5px 4px 4px; display: flex; flex-direction: column; background: var(--chrome); }
 .files-panel-resize { position: absolute; z-index: 25; top: 1px; bottom: 0; left: -3px; width: 6px; cursor: col-resize; touch-action: none; }
 .files-panel-head { overflow-x: auto; scrollbar-width: thin; display: flex; align-items: center; gap: 4px; height: 28px; flex: none; margin-bottom: 4px; }
@@ -221,8 +212,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .file-tab.selected { color: var(--strong); }
 .file-tab-count { color: var(--muted); font-variant-numeric: tabular-nums; }
 .files-panel-space { flex: 1; }
-.browser-panel { position: absolute; z-index: 5; top: calc(var(--height-bar) - 1px); right: 0; padding: 5px 4px 4px 5px; display: flex; flex-direction: column; gap: 4px; background: var(--chrome); box-shadow: inset 1px 0 0 var(--outline); }
-.files-panel.beside-browser { box-shadow: inset -1px 0 0 var(--outline); }
+.browser-panel { position: absolute; z-index: 5; top: calc(var(--height-bar) - 1px); right: 0; background: var(--chrome); box-shadow: inset 1px 0 0 color-mix(in srgb, var(--outline) calc(var(--left-edge) * 100%), transparent); }
+.browser-sheet { position: absolute; inset: 0 0 0 auto; padding: 5px 4px 4px 5px; display: flex; flex-direction: column; gap: 4px; }
 .browser-tabs { container-type: inline-size; }
 .browser-row { display: flex; align-items: center; gap: 4px; height: 28px; flex: none; min-width: 0; }
 /* Ширина вкладок поровну, целая и чётная, чтобы значок стоял ровно по центру: 68px занимают кнопки справа с зазорами, ещё 4px — зазор после каждой вкладки */

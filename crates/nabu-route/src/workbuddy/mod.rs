@@ -5,7 +5,7 @@ use crate::{
     models::Route,
 };
 use futures_util::future::join_all;
-use crate::types::{Account, AccountStatus, Credits, Event, Model, ModelRef, Provider};
+use crate::types::{Account, AccountStatus, Credits, Event, Model, ModelRef, Provider, Refusal};
 use ncore::{
     GenerateOptions,
     core::ir::{self, ReasoningCfg},
@@ -14,7 +14,7 @@ use ncore::{
 use ncore_tokio::HyperTransport;
 use ncore_workbuddyacc::{ClientInfo, CredentialStore, Credentials, WorkBuddyAcc, oauth};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 #[cfg(test)]
@@ -31,7 +31,22 @@ struct Entry {
     uid: String,
     plugin: Arc<WorkBuddyAcc>,
     report: check::Report,
-    blocked: HashSet<String>,
+    /// Models the provider refused on this account, with its words.
+    blocked: HashMap<String, String>,
+}
+
+impl Entry {
+    /// Why a working account cannot take `model`, if it can't.
+    fn refusal(&self, model: &ModelRef) -> Option<Refusal> {
+        if let Some(message) = self.blocked.get(&model.model_id) {
+            return Some(Refusal::Limit { message: message.clone() });
+        }
+        Refusal::of_models(&self.report.models, model).or_else(|| {
+            let free = self.report.free.contains(&model.model_id);
+            let paid = self.report.credits.as_ref().is_some_and(|c| c.remaining > 0.0);
+            (!free && !paid).then_some(Refusal::NoCredits)
+        })
+    }
 }
 #[derive(Default)]
 struct State {
@@ -99,6 +114,11 @@ impl WorkBuddyAccounts {
             .iter()
             .map(|e| self.row(e))
             .collect()
+    }
+
+    /// Why the account behind `key` cannot take `model` though it works.
+    pub(crate) fn refusal(&self, key: &str, model: &crate::types::ModelRef) -> Option<crate::types::Refusal> {
+        self.state.lock().unwrap().entries.iter().find(|entry| entry.key == key).and_then(|entry| entry.refusal(model))
     }
 
     pub(crate) fn details(&self) -> Vec<crate::types::AccountDetails> {
@@ -352,10 +372,7 @@ impl WorkBuddyAccounts {
                     e.report.status,
                     AccountStatus::Work | AccountStatus::Checking
                 )
-                && !e.blocked.contains(&model.model_id)
-                && e.report.models.iter().any(|m| m.id == model.model_id)
-                && (e.report.free.contains(&model.model_id)
-                    || e.report.credits.as_ref().is_some_and(|c| c.remaining > 0.0))
+                && e.refusal(model).is_none()
         };
         let previous = state
             .sessions
@@ -453,12 +470,12 @@ impl WorkBuddyAccounts {
         {
             let mut state = self.state.lock().unwrap();
             if let Some(entry) = state.entries.iter_mut().find(|e| e.key == key) {
-                entry.blocked.insert(model.into());
+                entry.blocked.insert(model.into(), message.into());
                 if entry
                     .report
                     .models
                     .iter()
-                    .all(|m| entry.blocked.contains(&m.id))
+                    .all(|m| entry.blocked.contains_key(&m.id))
                 {
                     entry.report.status = AccountStatus::Limit {
                         message: message.into(),
@@ -519,8 +536,23 @@ fn entry(
         uid,
         plugin,
         report: check::Report::default(),
-        blocked: HashSet::new(),
+        blocked: HashMap::new(),
     })
+}
+
+#[cfg(test)]
+impl WorkBuddyAccounts {
+    /// A working account with one model, for tests; returns its key.
+    pub(crate) fn seed(&self, model: Model) -> String {
+        let saved: SavedAccount = serde_json::from_value(serde_json::json!({"credentials":{"access_token":"t","refresh_token":null,"expires_at":0,"refresh_expires_at":null,"uid":"u","domain":"www.workbuddy.ai"},"client":{"version":"5.9.4"}})).unwrap();
+        let key = "workbuddy".to_owned();
+        let mut entry = entry(&self.file, key.clone(), Some("workbuddy@example.test".into()), saved).unwrap();
+        entry.report.free = vec![model.id.clone()];
+        entry.report.models = vec![model];
+        entry.report.status = AccountStatus::Work;
+        self.state.lock().unwrap().entries.push(entry);
+        key
+    }
 }
 
 #[cfg(test)]
@@ -582,6 +614,22 @@ mod tests {
             variant: Some("high".into()),
             fast: false,
         }
+    }
+
+    #[test]
+    fn refusals_tell_the_providers_words_and_empty_accounts() {
+        let accounts = accounts();
+        add(&accounts, "a", 10.0, 100.0, false);
+        add(&accounts, "b", 0.0, 100.0, false);
+        let keys: Vec<String> = accounts.details().into_iter().map(|row| row.key).collect();
+        let model = reference();
+        assert_eq!(accounts.refusal(&keys[0], &model), None);
+        assert_eq!(accounts.refusal(&keys[1], &model), Some(Refusal::NoCredits));
+        accounts.limited(&keys[0], "hy4free", "Too many requests, wait an hour");
+        assert_eq!(accounts.refusal(&keys[0], &model), Some(Refusal::Limit { message: "Too many requests, wait an hour".into() }));
+        assert!(accounts.route("s", &model, &mut ir::Request::default()).is_err());
+        let other = ModelRef { model_id: "kimi".into(), ..model };
+        assert_eq!(accounts.refusal(&keys[1], &other), Some(Refusal::NoModel));
     }
 
     #[test]

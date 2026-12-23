@@ -1,11 +1,11 @@
 mod check;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::join_all;
-use crate::types::{Account, AccountStatus, Event, Model, ModelRef, Provider, Quota};
+use crate::types::{Account, AccountStatus, Event, Model, ModelRef, Provider, Quota, Refusal};
 use ncore::GenerateOptions;
 use ncore::core::ir::{self, ReasoningCfg};
 use ncore::rt::{BoxFuture, boxed};
@@ -30,7 +30,21 @@ struct Entry {
     user_id: String,
     plugin: Arc<ZCodeAcc>,
     report: check::Report,
-    blocked: HashSet<String>,
+    /// Models the provider refused on this account, with its words.
+    blocked: HashMap<String, String>,
+}
+
+impl Entry {
+    /// Why a working account cannot take `model`, if it can't.
+    fn refusal(&self, model: &ModelRef) -> Option<Refusal> {
+        if let Some(message) = self.blocked.get(&model.model_id) {
+            return Some(Refusal::Limit { message: message.clone() });
+        }
+        Refusal::of_models(&self.report.models, model).or_else(|| {
+            let left = self.report.remaining.get(&model.model_id);
+            left.is_some_and(|n| *n <= 0.0).then_some(Refusal::NoCredits)
+        })
+    }
 }
 
 #[derive(Default)]
@@ -104,6 +118,11 @@ impl ZCodeAccounts {
             .iter()
             .map(|e| self.row(e))
             .collect()
+    }
+
+    /// Why the account behind `key` cannot take `model` though it works.
+    pub(crate) fn refusal(&self, key: &str, model: &crate::types::ModelRef) -> Option<crate::types::Refusal> {
+        self.state.lock().unwrap().entries.iter().find(|entry| entry.key == key).and_then(|entry| entry.refusal(model))
     }
 
     pub(crate) fn details(&self) -> Vec<crate::types::AccountDetails> {
@@ -396,12 +415,7 @@ impl ZCodeAccounts {
         let usable = |e: &&Entry| {
             self.file.enabled(&e.key)
                 && matches!(e.report.status, AccountStatus::Work)
-                && !e.blocked.contains(&model.model_id)
-                && e.report.models.iter().any(|m| m.id == model.model_id)
-                && e.report
-                    .remaining
-                    .get(&model.model_id)
-                    .is_none_or(|n| *n > 0.0)
+                && e.refusal(model).is_none()
         };
         let previous = state
             .sessions
@@ -453,9 +467,9 @@ impl ZCodeAccounts {
         {
             let mut state = self.state.lock().unwrap();
             if let Some(entry) = state.entries.iter_mut().find(|e| e.key == key) {
-                entry.blocked.insert(model.into());
+                entry.blocked.insert(model.into(), message.into());
                 if entry.report.models.iter().all(|m| {
-                    entry.blocked.contains(&m.id)
+                    entry.blocked.contains_key(&m.id)
                         || entry.report.remaining.get(&m.id).is_some_and(|n| *n <= 0.0)
                 }) {
                     entry.report.status = AccountStatus::Limit {
@@ -516,7 +530,7 @@ fn entry(
         key,
         user_id: saved.user_id,
         plugin: Arc::new(ZCodeAcc::new(store, saved.client)),
-        blocked: HashSet::new(),
+        blocked: HashMap::new(),
         report: check::Report {
             tier: None,
             models: vec![],
@@ -555,4 +569,18 @@ fn client_info(dir: &Path) -> ClientInfo {
         eprintln!("[zcode] could not save client identity: {error}");
     }
     client
+}
+
+#[cfg(test)]
+impl ZCodeAccounts {
+    /// A working account with one model, for tests; returns its key.
+    pub(crate) fn seed(&self, model: Model) -> String {
+        let saved: SavedAccount = serde_json::from_value(serde_json::json!({"credentials":{"zcode_jwt":"a.b.c"},"client":{"version":"1","device_mid":"","platform":"","os_category":"","os_version":"","language":"","timezone":""},"user_id":"u"})).unwrap();
+        let key = "zcode".to_owned();
+        let mut entry = entry(&self.file, key.clone(), Some("zcode@example.test".into()), saved);
+        entry.report.models = vec![model];
+        entry.report.status = AccountStatus::Work;
+        self.state.lock().unwrap().entries.push(entry);
+        key
+    }
 }

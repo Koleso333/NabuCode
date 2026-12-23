@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::join_all;
-use crate::types::{Account as AccountRow, AccountStatus, Event, Model, Provider, Quota};
+use crate::types::{Account as AccountRow, AccountStatus, Event, Model, Provider, Quota, Refusal};
 use ncore::Endpoint;
 use ncore_antigravity::{Account, Antigravity, Routes, oauth};
 use ncore_tokio::{HyperTransport, TokioClock};
@@ -111,6 +111,14 @@ impl Accounts {
             .iter()
             .map(|e| self.row(e))
             .collect()
+    }
+
+    /// Why the account behind `key` cannot take `model` though it works.
+    pub(crate) fn refusal(&self, key: &str, model: &crate::types::ModelRef) -> Option<Refusal> {
+        let state = self.state.lock().unwrap();
+        let entry = state.entries.iter().find(|entry| entry.account.email == key)?;
+        let waiting = || state.plugin.as_ref()?.1.refusal(key, &model.model_id).map(|message| Refusal::Limit { message });
+        Refusal::of_models(&entry.models, model).or_else(waiting)
     }
 
     pub(crate) fn details(&self) -> Vec<crate::types::AccountDetails> {
@@ -473,5 +481,24 @@ impl Accounts {
         if let Err(e) = write() {
             eprintln!("[antigravity] could not save accounts: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+impl Accounts {
+    /// A working account with one model, for tests; returns its key.
+    pub(crate) fn seed(&self, model: Model) -> String {
+        let account = Account { email: "antigravity@example.test".into(), refresh_token: "r".into(), project_id: None, enabled: true };
+        let key = account.email.clone();
+        self.state.lock().unwrap().entries.push(Entry {
+            account,
+            tier: None,
+            status: AccountStatus::Work,
+            served: HashSet::from([model.id.clone()]),
+            models: vec![model],
+            levels: HashMap::new(),
+            quota: Vec::new(),
+        });
+        key
     }
 }

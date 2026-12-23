@@ -156,7 +156,33 @@ export type UserMessage = {
 
 export type MessageError = {
   name: "APIError" | "MessageAbortedError" | "UnknownError"
-  data: { message: string }
+  data: { message: string; details?: ErrorDetails }
+}
+
+export type ErrorReason = "blocked" | "cut" | "network" | "limit" | "overloaded" | "auth" | "billing" | "permission" | "notFound" | "invalid" | "tooLarge" | "server" | "timeout" | "noAccount" | "other"
+
+/** Everything known about a failed request; what the provider did not send is absent. */
+export type ErrorDetails = {
+  reason: ErrorReason
+  /** Email or the end of the key the request went with. */
+  account?: string
+  status?: number
+  code?: string
+  requestID?: string
+  /** Requests sent for this step, when there was more than one. */
+  attempts?: number
+  /** Milliseconds from the request to the failure. */
+  elapsed?: number
+  /** The provider's answer without secrets; for a broken stream, the last thing it sent. */
+  body?: string
+  /** Why each account of the provider could not take the request. */
+  accounts?: RefusedAccount[]
+}
+
+export type RefusedAccount = {
+  name: string
+  why: "disabled" | "unchecked" | "verification" | "noModel" | "noEffort" | "noCredits" | "limit" | "error"
+  message?: string
 }
 
 export type AssistantMessage = {

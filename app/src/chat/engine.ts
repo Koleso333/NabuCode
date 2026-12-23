@@ -111,7 +111,7 @@ export async function play(chatId: string, text: string, script: Script, options
   const created = Date.now();
   addMessage(chatId, { id: newId("msg"), role: "user", text, attachments: options.attachments, parts: [], created });
   const message = addMessage(chatId, { id: newId("msg"), role: "assistant", parts: [], created, model: options.model });
-  setChat(chatId, { busy: true });
+  setChat(chatId, { busy: true, ready: true });
   const reply = new Reply(chatId, message, controller.signal, !!options.instant);
   let report: Report = { kind: "done", text: "" };
   try {

@@ -1,10 +1,8 @@
-import { createEffect, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show, type Accessor } from "solid-js";
 import { tr } from "../i18n";
-import { escapeHtml, highlightLines, isLoaded, languageOf } from "./highlight";
+import { escapeHtml } from "./languages";
+import { highlightLines, languageOf } from "./highlight";
 
-// A unified patch becomes one HTML string: thousands of diff lines cost one DOM write, and the result is cached
-const cache = new Map<string, string>();
-const cacheLimit = 200;
 /** Rows drawn per step of a big diff; the steps go one per task, so the window keeps responding. */
 const CHUNK = 300;
 /** Text above this many characters per step is shown without colors: highlighting it would take seconds. */
@@ -47,22 +45,27 @@ function parsePatch(patch: string) {
   return rows;
 }
 
-// Old and new sides are highlighted apart, so each one reads as valid code
+// Old and new sides are highlighted apart, so each one reads as valid code; both are asked for at once
 function paint(rows: Row[], lang: string) {
-  for (const side of ["del", "add"] as const) {
+  const sides = (["del", "add"] as const).map(side => {
     const lines = rows.filter(row => row.kind === side || row.kind === "ctx");
-    const html = highlightLines(lines.map(row => row.text).join("\n"), lang);
-    if (!html) return;
-    lines.forEach((row, index) => { if (row.kind === side || side === "add") row.html = html[index]; });
-  }
+    return { side, lines, html: lines.length ? highlightLines(lines.map(row => row.text).join("\n"), lang) : [] };
+  });
+  if (sides.some(({ html }) => !html)) return;
+  for (const { side, lines, html } of sides) lines.forEach((row, index) => { if (row.kind === side || side === "add") row.html = html![index]; });
 }
 
-function rowsHtml(rows: Row[], lang: string | undefined) {
+function cutLongLines(rows: Row[]) {
   for (const row of rows) if (row.text.length > LINE_LIMIT) {
     row.cut = row.text.length - LINE_LIMIT;
     row.text = row.text.slice(0, LINE_LIMIT);
   }
-  if (lang) paint(rows, lang);
+  return rows;
+}
+
+function rowsHtml(rows: Row[], lang: string | undefined) {
+  const size = rows.reduce((sum, row) => sum + row.text.length, 0);
+  if (lang && size <= HIGHLIGHT_LIMIT) paint(rows, lang);
   const cut = (row: Row) => row.cut ? `<span class="diff-cut">${escapeHtml(tr().files.longLine(row.cut))}</span>` : "";
   return rows.map(row => `<div class="diff-row ${row.kind}"><span class="diff-num">${row.number}</span><span class="diff-code">${row.html ?? escapeHtml(row.text)}${cut(row)}</span></div>`).join("");
 }
@@ -75,47 +78,41 @@ function parseNumbered(text: string) {
   });
 }
 
-function cached(kind: string, text: string, lang: string | undefined, build: () => Row[]) {
-  const key = `${kind}:${lang ?? ""}\n${text}`;
-  let html = cache.get(key);
-  if (html !== undefined) return html;
-  html = rowsHtml(build(), lang);
-  cache.set(key, html);
-  if (cache.size > cacheLimit) cache.delete(cache.keys().next().value!);
-  return html;
+const chunksOf = (rows: Row[]) => Array.from({ length: Math.ceil(rows.length / CHUNK) }, (_, index) => rows.slice(index * CHUNK, (index + 1) * CHUNK));
+
+// The first chunk is there at once, the rest follow one per task
+function gradually<T>(items: T[]): Accessor<T[]> {
+  const [count, setCount] = createSignal(1);
+  const more = () => { if (count() < items.length) timer = setTimeout(() => { setCount(count() + 1); more(); }); };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  more();
+  onCleanup(() => clearTimeout(timer));
+  return () => items.slice(0, count());
 }
 
-function fileLanguage(path: string) {
-  const known = languageOf(path.split(".").at(-1));
-  return known && isLoaded(known) ? known : undefined;
+/** Lines as plain text at once, with colors as soon as they are ready; one chunk is one DOM write. */
+function Lines(props: { rows: Row[]; path: string }) {
+  const lang = () => languageOf(props.path.split(".").at(-1));
+  const chunks = createMemo(() => gradually(chunksOf(cutLongLines(props.rows))));
+  return <div class="diff"><For each={chunks()()}>{rows => {
+    const html = createMemo(() => rowsHtml(rows, lang()));
+    return <div class="diff-part" innerHTML={html()} />;
+  }}</For></div>;
 }
 
 /** A patch's lines; with `limit` only the first ones and a note how many there are. */
 export function Diff(props: { patch: string; path: string; limit?: number }) {
-  let box!: HTMLDivElement;
-  createEffect(() => {
-    const lang = fileLanguage(props.path);
-    const rows = parsePatch(props.patch);
-    const shown = props.limit && rows.length > props.limit ? rows.slice(0, props.limit) : rows;
-    if (shown.length < rows.length) shown.push({ kind: "skip", number: "", text: tr().files.shownLines(shown.length, rows.length) });
-    if (shown.length <= CHUNK) return void (box.innerHTML = cached(`diff${props.limit ?? ""}`, props.patch, lang, () => shown));
-    box.textContent = "";
-    let next = 0;
-    let timer: ReturnType<typeof setTimeout>;
-    const step = () => {
-      const part = shown.slice(next, next += CHUNK);
-      const size = part.reduce((sum, row) => sum + row.text.length, 0);
-      box.insertAdjacentHTML("beforeend", rowsHtml(part, size > HIGHLIGHT_LIMIT ? undefined : lang));
-      if (next < shown.length) timer = setTimeout(step);
-    };
-    step();
-    onCleanup(() => clearTimeout(timer));
+  const rows = createMemo(() => {
+    const all = parsePatch(props.patch);
+    if (!props.limit || all.length <= props.limit) return all;
+    return [...all.slice(0, props.limit), { kind: "skip", number: "", text: tr().files.shownLines(props.limit, all.length) } satisfies Row];
   });
-  return <div ref={box} class="diff" />;
+  return <Lines rows={rows()} path={props.path} />;
 }
 
 export function CodeLines(props: { text: string; path: string }) {
-  return <div class="diff" innerHTML={cached("code", props.text, fileLanguage(props.path), () => parseNumbered(props.text))} />;
+  const rows = createMemo(() => parseNumbered(props.text));
+  return <Lines rows={rows()} path={props.path} />;
 }
 
 export function DiffCounts(props: { additions: number; deletions: number }) {

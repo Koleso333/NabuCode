@@ -9,7 +9,7 @@ import type { SettingsTab } from "./sidebar/settings-nav";
 import { isHidden, serverModels } from "./catalog";
 import { effortFor, keyOf } from "./composer-model";
 import { demoMode } from "./chat/actions";
-import { preferences, setPreference, type MarkStyle, type Preferences, type SearchEngine } from "./preferences";
+import { preferences, setPreference, type MarkStyle, type PanelMotion, type Preferences, type SearchEngine } from "./preferences";
 import { catalog, catalogFailed, fontChoices, isDownloading, loadCatalog, previewFont, previewStack, type FontKind } from "./fonts";
 import { ConfirmDialog } from "./confirm";
 import { searchEngines } from "./browsers";
@@ -166,6 +166,10 @@ function PersonalizationPage() {
       {fontRow("ui")}
       {fontRow("code")}
       {fontRow("terminal")}
+      <TextRow text={text().panelMotion}>
+        <Choice<PanelMotion> label={text().panelMotion.title} options={["flap", "classic"]} value={preferences.panelMotion}
+          name={motion => text().panelMotions[motion]} onChange={motion => setPreference("panelMotion", motion)} />
+      </TextRow>
     </Card>
     <Card title={text().chat}>
       {chatRow("responseStages")}

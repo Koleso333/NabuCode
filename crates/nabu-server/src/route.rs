@@ -1,3 +1,4 @@
+use crate::sessions::redact;
 use nabu_protocol as ui;
 use nabu_route::types as route;
 
@@ -141,6 +142,22 @@ impl Convert<ui::AccountStatus> for route::AccountStatus {
             Self::Verification => ui::AccountStatus::Verification,
             Self::Error { message } => ui::AccountStatus::Error { message },
         }
+    }
+}
+
+impl Convert<ui::RefusedAccount> for route::RefusedAccount {
+    fn convert(self) -> ui::RefusedAccount {
+        let why = match self.why {
+            route::Refusal::Disabled => ui::Refusal::Disabled,
+            route::Refusal::Unchecked => ui::Refusal::Unchecked,
+            route::Refusal::Verification => ui::Refusal::Verification,
+            route::Refusal::NoModel => ui::Refusal::NoModel,
+            route::Refusal::NoEffort => ui::Refusal::NoEffort,
+            route::Refusal::NoCredits => ui::Refusal::NoCredits,
+            route::Refusal::Limit { message } => ui::Refusal::Limit { message: redact(&message) },
+            route::Refusal::Error { message } => ui::Refusal::Error { message: redact(&message) },
+        };
+        ui::RefusedAccount { name: self.name, why }
     }
 }
 

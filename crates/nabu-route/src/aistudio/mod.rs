@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use futures_util::future::join_all;
-use crate::types::{Account, AccountStatus, Event, Model, ModelRef, Provider};
+use crate::types::{Account, AccountStatus, Event, Model, ModelRef, Provider, Refusal};
 use ncore::core::ProviderError;
 use ncore::{GenerateOptions, Transport};
 use ncore_aistudio::AiStudio;
@@ -57,6 +57,8 @@ struct Entry {
     pro: Option<bool>,
     models: Vec<Model>,
     status: AccountStatus,
+    /// The site's last refusal of each model, in its words.
+    refused: HashMap<String, String>,
     checking: bool,
 }
 
@@ -76,26 +78,28 @@ impl Entry {
         self.status.clone()
     }
 
+    /// Whether the account offers `model`; it may still wait out a request limit.
     fn serves(&self, model: &ModelRef) -> bool {
-        self.refusal(model).is_none()
+        self.status() == AccountStatus::Work && self.denied(model).is_none() && Refusal::of_effort(&self.models, model).is_none()
     }
 
-    /// Why the account can't take `model`, if it can't.
-    fn refusal(&self, model: &ModelRef) -> Option<String> {
-        let status = self.status();
-        if status != AccountStatus::Work {
-            return Some(format!("status {status:?}"));
-        }
-        if let Some(until) = self.plugin.denied_until(&model.model_id) {
-            return Some(format!("the site refused this model twice in a row, next try after {}", time_of(until)));
-        }
-        let Some(row) = self.models.iter().find(|m| m.id == model.model_id) else {
-            return Some(format!("no {} among its {} models", model.model_id, self.models.len()));
+    fn waiting(&self, model: &ModelRef, why: &str, until: u64) -> Refusal {
+        let words = self.refused.get(&model.model_id).map_or(why, String::as_str);
+        Refusal::Limit { message: format!("{words} (next try after {})", time_of(until)) }
+    }
+
+    fn denied(&self, model: &ModelRef) -> Option<Refusal> {
+        let until = self.plugin.denied_until(&model.model_id)?;
+        Some(self.waiting(model, "The site refused this model twice in a row", until))
+    }
+
+    /// Why a working account cannot take `model`, if it can't.
+    fn refusal(&self, model: &ModelRef) -> Option<Refusal> {
+        let limited = || {
+            let until = self.plugin.limited_until(&model.model_id)?;
+            Some(self.waiting(model, "The request limit is reached", until))
         };
-        match &model.variant {
-            Some(effort) if !row.efforts.contains(effort) => Some(format!("no {effort} effort, only {:?}", row.efforts)),
-            _ => None,
-        }
+        self.denied(model).or_else(|| Refusal::of_effort(&self.models, model)).or_else(limited)
     }
 }
 
@@ -165,6 +169,11 @@ impl Accounts {
             .iter()
             .map(|entry| self.row(entry))
             .collect()
+    }
+
+    /// Why the account behind `key` cannot take `model` though it works.
+    pub(crate) fn refusal(&self, key: &str, model: &crate::types::ModelRef) -> Option<crate::types::Refusal> {
+        self.state.lock().unwrap().entries.iter().find(|entry| entry.key == key).and_then(|entry| entry.refusal(model))
     }
 
     pub(crate) fn details(&self) -> Vec<crate::types::AccountDetails> {
@@ -410,15 +419,7 @@ impl Accounts {
             serving.sort_by_key(|e| e.pro != Some(false));
         }
         if serving.is_empty() {
-            let reasons: Vec<String> = state
-                .entries
-                .iter()
-                .map(|e| match self.file.enabled(&e.key) {
-                    false => format!("{}: disabled", e.label),
-                    true => format!("{}: {}", e.label, e.refusal(model).unwrap_or_default()),
-                })
-                .collect();
-            return Err(format!("No AI Studio account can take {}: {}", model.model_id, reasons.join("; ")));
+            return Err(format!("No AI Studio account can take {}", model.model_id));
         }
         let mut soonest = u64::MAX;
         for entry in serving {
@@ -434,10 +435,11 @@ impl Accounts {
     }
 
     /// The request failed on `key`: true when the plugin recorded a limit or verification, so another account may take it.
-    pub fn limited(self: &Arc<Self>, key: &str, model: &str, _error: &ProviderError) -> bool {
+    pub fn limited(self: &Arc<Self>, key: &str, model: &str, error: &ProviderError) -> bool {
         let blocked = {
-            let state = self.state.lock().unwrap();
-            let Some(entry) = state.entries.iter().find(|e| e.key == key) else { return false };
+            let mut state = self.state.lock().unwrap();
+            let Some(entry) = state.entries.iter_mut().find(|e| e.key == key) else { return false };
+            entry.refused.insert(model.into(), error.message.clone());
             let verify = entry.plugin.needs_verification();
             (entry.plugin.limited_until(model).is_some() || entry.plugin.denied_until(model).is_some() || verify, verify)
         };
@@ -580,6 +582,7 @@ fn entry(network: &crate::network::Network, dir: &Path, key: String, label: Opti
         pro: None,
         models: Vec::new(),
         status: AccountStatus::Unchecked,
+        refused: HashMap::new(),
         checking: false,
     }
 }

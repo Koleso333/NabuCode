@@ -79,7 +79,7 @@ impl Session {
                 .next()
                 .await
                 .ok_or_else(|| err("Claude Chat stream ended without message_stop"))?
-                .map_err(|_| err("Claude Chat stream interrupted; automatic replay is unsafe"))?;
+                .map_err(|e| err(format!("Claude Chat stream interrupted; automatic replay is unsafe: {e}")))?;
             for part in chunk.split_inclusive(|byte| *byte == b'\n') {
                 self.unfinished = self.unfinished.saturating_add(part.len());
                 if self.unfinished > LIMIT {

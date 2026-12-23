@@ -29,6 +29,7 @@ fn metadata_error_keeps_status_code_and_safe_operation_details() {
         code: Some("lane_version_unsupported".into()),
         message: "/theos: The server does not support this client lane.".into(),
         raw: b"private response body must not be shown"[..].into(),
+        request_id: None,
     };
     let message = super::error(ncore::Error::Provider(error));
     assert!(message.contains("HTTP 426"));

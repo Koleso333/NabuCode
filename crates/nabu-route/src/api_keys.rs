@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, stream};
-use crate::types::{Account, AccountStatus, CoArenaQuota, Event, Model, ModelRef, Provider};
+use crate::types::{Account, AccountStatus, CoArenaQuota, Event, Model, ModelRef, Provider, Refusal};
 use ncore::core::ir::{self, ReasoningCfg};
 use ncore::core::{ErrorKind, ProviderError};
 use ncore::{
@@ -138,6 +138,14 @@ struct Entry {
     gemini_blocks: HashMap<String, GeminiBlock>,
 }
 
+impl Entry {
+    /// Why a working key cannot take `model`, if it can't.
+    fn refusal(&self, model: &ModelRef, now: Instant) -> Option<Refusal> {
+        let block = self.gemini_blocks.get(&model.model_id).filter(|block| block.active(now));
+        Refusal::of_models(&self.models, model).or_else(|| block.map(|block| Refusal::Limit { message: block.message.clone() }))
+    }
+}
+
 struct GeminiBlock {
     message: String,
     retry_at: Option<Instant>,
@@ -268,6 +276,11 @@ impl ApiKeyAccounts {
             .iter()
             .map(|e| self.row(e))
             .collect()
+    }
+
+    /// Why the key cannot take `model` though it works.
+    pub(crate) fn refusal(&self, key: &str, model: &ModelRef) -> Option<Refusal> {
+        self.state.lock().unwrap().entries.iter().find(|entry| entry.key == key).and_then(|entry| entry.refusal(model, Instant::now()))
     }
 
     pub(crate) fn details(&self) -> Vec<crate::types::AccountDetails> {
@@ -860,21 +873,15 @@ impl ApiKeyAccounts {
             .entries
             .iter()
             .filter(|entry| {
-                if !self.file.enabled(&entry.key)
-                    || entry.status != AccountStatus::Work
-                    || !entry.models.iter().any(|m| m.id == model.model_id)
-                {
+                if !self.file.enabled(&entry.key) || entry.status != AccountStatus::Work {
                     return false;
                 }
-                if let Some(block) = entry
-                    .gemini_blocks
-                    .get(&model.model_id)
-                    .filter(|block| block.active(now))
-                {
-                    blocked = Some(&block.message);
-                    return false;
+                match entry.refusal(model, now) {
+                    Some(Refusal::Limit { message }) => blocked = Some(message),
+                    Some(_) => {}
+                    None => return true,
                 }
-                true
+                false
             })
             .collect();
         let previous = state
@@ -885,7 +892,7 @@ impl ApiKeyAccounts {
             .copied()
             .or_else(|| usable.get(state.next % usable.len().max(1)).copied())
             .ok_or_else(|| {
-                blocked.cloned().unwrap_or_else(|| {
+                blocked.unwrap_or_else(|| {
                     format!("No working {} key has this model", self.provider.name())
                 })
             })?;
@@ -1297,6 +1304,18 @@ fn catalog_model(info: &Value) -> Option<Model> {
     let id = model.id.to_lowercase();
     model.family = id.rsplit('/').next()?.split('-').next()?.to_owned();
     Some(model)
+}
+
+#[cfg(test)]
+impl ApiKeyAccounts {
+    /// A working account with one model, for tests; returns its key.
+    pub(crate) fn seed(&self, model: Model) -> String {
+        let mut entry = entry("key".into(), "secret-1234");
+        entry.models = vec![model];
+        entry.status = AccountStatus::Work;
+        self.state.lock().unwrap().entries.push(entry);
+        "key".into()
+    }
 }
 
 #[cfg(test)]

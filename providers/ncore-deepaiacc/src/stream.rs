@@ -51,7 +51,7 @@ pub(crate) async fn collect(
                         return Err(api::fail("invalid terminal DeepAI response"));
                     }
                     if !response["error"].is_null() {
-                        return Err(Error::Provider(api::provider_error(None, response)));
+                        return Err(Error::Provider(api::model_error(None, response)));
                     }
                     terminal = Some(response.clone());
                 }

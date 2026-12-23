@@ -229,7 +229,7 @@ impl Models {
             "clauden" => return self.clauden.limited(account, error),
             "nvidiabuild" => return self.nvidia_build.limited(account, error),
             "zcode-account" => return self.zcode.limited(account, &model.model_id, message),
-            "grok-account" => return self.grok.limited(account),
+            "grok-account" => return self.grok.limited(account, message),
             "workbuddy-account" => {
                 return self.workbuddy.limited(account, &model.model_id, message);
             }

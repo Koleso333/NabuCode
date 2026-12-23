@@ -44,9 +44,11 @@ pub(crate) async fn read(mut response: HttpResponse) -> Result<Bytes, Error> {
 
 pub(crate) async fn json<T: DeserializeOwned>(response: HttpResponse) -> Result<T, Error> {
     if !(200..300).contains(&response.status) {
+        let status = response.status;
+        let body = read(response).await?;
         return Err(fail(format!(
-            "Grok account request failed (HTTP {})",
-            response.status
+            "Grok account request failed (HTTP {status}): {}",
+            String::from_utf8_lossy(&body).chars().take(500).collect::<String>()
         )));
     }
     serde_json::from_slice(&read(response).await?).map_err(|_| fail("invalid Grok response JSON"))

@@ -295,6 +295,48 @@ pub enum AccountStatus {
     Error { message: String },
 }
 
+/// Why an account cannot take a request for a model.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    Disabled,
+    Unchecked,
+    Verification,
+    NoModel,
+    NoEffort,
+    NoCredits,
+    Limit { message: String },
+    Error { message: String },
+}
+
+impl Refusal {
+    pub(crate) fn of_status(status: &AccountStatus) -> Option<Self> {
+        Some(match status {
+            AccountStatus::Work => return None,
+            AccountStatus::Unchecked | AccountStatus::Checking => Self::Unchecked,
+            AccountStatus::Verification => Self::Verification,
+            AccountStatus::Limit { message } => Self::Limit { message: message.clone() },
+            AccountStatus::Error { message } => Self::Error { message: message.clone() },
+        })
+    }
+
+    pub(crate) fn of_models(models: &[Model], model: &ModelRef) -> Option<Self> {
+        (!models.iter().any(|known| known.id == model.model_id)).then_some(Self::NoModel)
+    }
+
+    /// `of_models`, for providers whose accounts differ in thinking levels.
+    pub(crate) fn of_effort(models: &[Model], model: &ModelRef) -> Option<Self> {
+        let Some(known) = models.iter().find(|known| known.id == model.model_id) else {
+            return Some(Self::NoModel);
+        };
+        model.variant.as_ref().is_some_and(|effort| !known.efforts.contains(effort)).then_some(Self::NoEffort)
+    }
+}
+
+pub struct RefusedAccount {
+    pub name: String,
+    pub why: Refusal,
+}
+
 /// Quota of one model family: the share still left and when it next resets.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

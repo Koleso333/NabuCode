@@ -3,7 +3,7 @@
   "productName": "NabuCode",
   "mainBinaryName": "NabuCode",
   "identifier": "dev.nabu.everyend",
-  "version": "0.1.4-beta.1",
+  "version": "0.1.4-beta.2",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1437",
@@ -24,6 +24,7 @@
     "copyright": "© 2026 Koleso333",
     "windows": {
       "nsis": {
+        "template": "installer/installer.nsi",
         "installMode": "currentUser",
         "languages": ["Russian", "English"],
         "customLanguageFiles": { "Russian": "installer/Russian.nsh", "English": "installer/English.nsh" },

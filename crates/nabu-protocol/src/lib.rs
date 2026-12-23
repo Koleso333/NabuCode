@@ -1319,6 +1319,80 @@ pub struct MessageError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ErrorData {
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<ErrorDetails>,
+}
+
+/// Everything known about a failed request; what the provider did not send is absent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ErrorDetails {
+    pub reason: ErrorReason,
+    /// Email or the end of the key the request went with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(rename = "requestID", skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// Requests sent for this step, when there was more than one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<u32>,
+    /// Milliseconds from the request to the failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed: Option<u64>,
+    /// The provider's answer without secrets; for a broken stream, the last thing it sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Why each account of the provider could not take the request.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<RefusedAccount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RefusedAccount {
+    pub name: String,
+    #[serde(flatten)]
+    pub why: Refusal,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "camelCase")]
+pub enum Refusal {
+    Disabled,
+    Unchecked,
+    Verification,
+    NoModel,
+    /// The account has the model, but not at the chosen thinking level.
+    NoEffort,
+    NoCredits,
+    Limit { message: String },
+    Error { message: String },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorReason {
+    Blocked,
+    /// The stream closed before the reply was complete, and the provider did not say why.
+    Cut,
+    Network,
+    Limit,
+    Overloaded,
+    Auth,
+    Billing,
+    Permission,
+    NotFound,
+    Invalid,
+    TooLarge,
+    Server,
+    Timeout,
+    /// The request was not sent: no account could take it.
+    NoAccount,
+    #[default]
+    Other,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

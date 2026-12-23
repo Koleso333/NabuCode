@@ -49,11 +49,18 @@ struct Token {
     expires: Instant,
 }
 
+/// An account left alone for a while, on one model or on all (an empty model).
+struct Cooldown {
+    until: Instant,
+    /// The words the account was refused with.
+    reason: String,
+}
+
 #[derive(Default)]
 struct State {
     next_account: usize,
     tokens: HashMap<String, Token>,
-    cooldowns: HashMap<(String, String), Instant>,
+    cooldowns: HashMap<(String, String), Cooldown>,
     /// Account each conversation last went through; thinking signatures only verify there.
     sticky: HashMap<String, String>,
 }
@@ -146,7 +153,7 @@ impl Antigravity {
         };
         let now = Instant::now();
         let mut state = self.state.lock().unwrap();
-        state.cooldowns.retain(|_, until| *until > now);
+        state.cooldowns.retain(|_, cooldown| cooldown.until > now);
         let sticky = state.sticky.get(conversation).cloned();
         let mut ordered: Vec<&Account> = (0..n)
             .map(|i| &self.accounts[(start + i) % n])
@@ -176,12 +183,27 @@ impl Antigravity {
         state.sticky.insert(conversation.to_owned(), email.to_owned());
     }
 
-    fn cool_down(&self, email: &str, model: &str, duration: Duration) {
+    /// The refusal `email` waits out on `model`, a model of the list the person picks from.
+    pub fn refusal(&self, email: &str, model: &str) -> Option<String> {
+        let mut ids = vec![String::new(), model.to_owned()];
+        let levels = self.routes.lock().unwrap().levels.get(model).cloned().unwrap_or_default();
+        ids.extend(levels.into_iter().map(|level| format!("{model}-{level}")));
+        let state = self.state.lock().unwrap();
+        ids.into_iter()
+            .filter_map(|id| state.cooldowns.get(&(email.to_owned(), id)))
+            .find(|cooldown| cooldown.until > Instant::now())
+            .map(|cooldown| cooldown.reason.clone())
+    }
+
+    fn cool_down(&self, email: &str, model: &str, duration: Duration, reason: &str) {
         let key = (email.to_owned(), model.to_owned());
         let until = Instant::now() + duration;
         let mut state = self.state.lock().unwrap();
-        let slot = state.cooldowns.entry(key).or_insert(until);
-        *slot = (*slot).max(until);
+        let slot = state.cooldowns.entry(key).or_insert(Cooldown { until, reason: String::new() });
+        slot.until = slot.until.max(until);
+        if !reason.is_empty() {
+            slot.reason = reason.to_owned();
+        }
     }
 
     fn retry_delay(response: &HttpResponse) -> Duration {
@@ -245,6 +267,20 @@ impl Antigravity {
         })
     }
 
+    /// The words of a refusal; the response stays whole.
+    async fn words(resp: HttpResponse) -> Result<(HttpResponse, String), Error> {
+        let (status, headers) = (resp.status, resp.headers.clone());
+        let raw = oauth::read_body(resp).await?;
+        let answer: Value = serde_json::from_slice(&raw).unwrap_or_default();
+        let message = ["/error/message", "/0/error/message"].into_iter().find_map(|path| answer.pointer(path)?.as_str());
+        let words = match message {
+            Some(message) => message.to_owned(),
+            None => format!("HTTP {status} {}", String::from_utf8_lossy(&raw).chars().take(500).collect::<String>()),
+        };
+        let body = Box::pin(futures_util::stream::once(async move { Ok(raw) }));
+        Ok((HttpResponse { status, headers, body }, words))
+    }
+
     async fn report(&self, email: &str, resp: HttpResponse) -> Result<HttpResponse, Error> {
         let Some(reporter) = self.reporter.lock().unwrap().clone() else {
             return Ok(resp);
@@ -284,7 +320,7 @@ impl Antigravity {
             let token = match self.token(next, account).await {
                 Ok(t) => t,
                 Err(e) => {
-                    self.cool_down(&account.email, "", Duration::from_secs(30));
+                    self.cool_down(&account.email, "", Duration::from_secs(30), &e.to_string());
                     last_err = Some(e);
                     continue;
                 }
@@ -295,6 +331,7 @@ impl Antigravity {
             let session = request::session_id(&account.email, &conversation);
             let body = request::envelope(google.clone(), &model, &project, &session, &conversation);
             let body = Bytes::from(body.to_string());
+            let mut reason = String::new();
             for base in &self.config.endpoints {
                 let attempt = HttpRequest {
                     method: "POST".into(),
@@ -310,6 +347,7 @@ impl Antigravity {
                 let resp = match result {
                     Ok(r) => r,
                     Err(e) => {
+                        reason = e.to_string();
                         last_err = Some(e);
                         continue;
                     }
@@ -323,6 +361,17 @@ impl Antigravity {
                     return Ok(resp);
                 }
                 let delay = Self::retry_delay(&resp);
+                let resp = match Self::words(resp).await {
+                    Ok((resp, words)) => {
+                        reason = words;
+                        resp
+                    }
+                    Err(e) => {
+                        reason = e.to_string();
+                        last_err = Some(e);
+                        continue;
+                    }
+                };
                 let resp = if status == 403 { self.report(&account.email, resp).await? } else { resp };
                 last = Some(resp);
                 if matches!(status, 401 | 402 | 403 | 429) {
@@ -337,30 +386,32 @@ impl Antigravity {
                             &model
                         },
                         delay,
+                        &reason,
                     );
                     break;
                 }
             }
-            self.cool_down(&account.email, &model, Duration::from_secs(5));
+            self.cool_down(&account.email, &model, Duration::from_secs(5), &reason);
         }
         match (last, last_err) {
             (Some(r), _) => Ok(r),
             (None, Some(e)) => Err(e),
             (None, None) => {
-                let body = Bytes::from_static(br#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"All accounts are temporarily unavailable"}}"#);
                 let state = self.state.lock().unwrap();
-                let retry = state
+                let soonest = state
                     .cooldowns
                     .iter()
                     .filter(|((_, m), _)| m.is_empty() || m == &model)
-                    .map(|(_, until)| {
-                        until
-                            .saturating_duration_since(Instant::now())
-                            .as_secs()
-                            .saturating_add(1)
-                    })
-                    .min()
-                    .unwrap_or(1);
+                    .map(|(_, cooldown)| cooldown)
+                    .min_by_key(|cooldown| cooldown.until);
+                let retry = soonest.map_or(1, |cooldown| {
+                    cooldown.until.saturating_duration_since(Instant::now()).as_secs().saturating_add(1)
+                });
+                let message = match soonest.map(|cooldown| cooldown.reason.as_str()) {
+                    None | Some("") => "All accounts are temporarily unavailable".to_owned(),
+                    Some(reason) => format!("All accounts are temporarily unavailable. The last answer: {reason}"),
+                };
+                let body = Bytes::from(serde_json::json!({"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":message}}).to_string());
                 Ok(HttpResponse {
                     status: 429,
                     headers: vec![
@@ -462,7 +513,9 @@ mod cooldown_tests {
     #[test]
     fn model_cooldowns_expire_and_do_not_block_other_models() {
         let plugin = plugin();
-        plugin.cool_down("a", "opus", Duration::from_secs(30));
+        plugin.cool_down("a", "opus", Duration::from_secs(30), "busy");
+        assert_eq!(plugin.refusal("a", "opus").as_deref(), Some("busy"));
+        assert_eq!(plugin.refusal("a", "flash"), None);
         assert!(plugin.ordered("opus", "").is_empty());
         assert_eq!(plugin.ordered("flash", "").len(), 1);
         plugin
@@ -470,9 +523,9 @@ mod cooldown_tests {
             .lock()
             .unwrap()
             .cooldowns
-            .insert(("a".into(), "opus".into()), Instant::now());
+            .insert(("a".into(), "opus".into()), Cooldown { until: Instant::now(), reason: String::new() });
         assert_eq!(plugin.ordered("opus", "").len(), 1);
-        plugin.cool_down("a", "", Duration::from_secs(30));
+        plugin.cool_down("a", "", Duration::from_secs(30), "");
         assert!(plugin.ordered("flash", "").is_empty());
     }
 
@@ -489,7 +542,7 @@ mod cooldown_tests {
         for _ in 0..3 {
             assert_eq!(plugin.ordered("opus", "chat")[0].email, "b");
         }
-        plugin.cool_down("b", "opus", Duration::from_secs(30));
+        plugin.cool_down("b", "opus", Duration::from_secs(30), "");
         let ordered = plugin.ordered("opus", "chat");
         assert_eq!(ordered.len(), 2);
         assert!(ordered.iter().all(|a| a.email != "b"));

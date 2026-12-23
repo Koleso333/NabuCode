@@ -3,6 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { afterPanels } from "./panel-motion";
 import { request, terminalUrl } from "./server";
 
 /** Close code of a terminal that is gone: reconnecting is useless. */
@@ -21,7 +22,7 @@ class TerminalView {
   private tries = 0;
   private retry?: ReturnType<typeof setTimeout>;
   private sizeTimer?: ReturnType<typeof setTimeout>;
-  private readonly resizes = new ResizeObserver(() => this.refit());
+  private readonly resizes = new ResizeObserver(() => afterPanels(this.refit));
 
   constructor(private readonly id: string) {
     this.element.className = "terminal-screen";
@@ -78,9 +79,9 @@ class TerminalView {
   }
 
   // A hidden screen has no size: fitting it would shrink the shell to one column
-  private refit() {
+  private refit = () => {
     if (this.opened && this.element.offsetWidth > 0 && this.element.offsetHeight > 0) this.fit.fit();
-  }
+  };
 
   /** `\0{"cursor":N}` says where the text that follows starts; text is output; input goes back as text. */
   private connect() {

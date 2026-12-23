@@ -2,6 +2,7 @@ import { createStore, type SetStoreFunction } from "solid-js/store";
 
 export type EffortPickerKind = "list" | "slider" | "buttons";
 export type MarkStyle = "classic" | "difference";
+export type PanelMotion = "flap" | "classic";
 export type SearchEngine = "google" | "bing" | "duckduckgo" | "brave" | "ecosia" | "startpage";
 
 const defaults = {
@@ -21,6 +22,7 @@ const defaults = {
   fonts: { ui: "", code: "", terminal: "" },
   effortPicker: "list" as EffortPickerKind,
   markStyle: "classic" as MarkStyle,
+  panelMotion: "flap" as PanelMotion,
   chat: { responseStages: true, reasoning: true, expandCommands: false, diffSummary: false, expandEdits: false, progressBar: true },
   notifications: { agent: true, questions: true, errors: false },
   soundsOn: true,

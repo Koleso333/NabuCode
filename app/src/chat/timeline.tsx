@@ -1,213 +1,13 @@
-import { createEffect, createMemo, For, Match, on, onCleanup, onMount, Show, Switch, type Accessor } from "solid-js";
-import { Button, wholeWidth } from "../ui";
+import { createEffect, createMemo, For, on, onCleanup, onMount, Show } from "solid-js";
+import { Button, foldsMoving, takeFolded } from "../ui";
 import { tr } from "../i18n";
-import { preferences } from "../preferences";
-import { Markdown } from "./markdown";
-import { chats, type Chat, type FileChange, type Message, type Part, type RetryPart, type TextPart, type ToolPart } from "./model";
-import { paced } from "./pace";
-import { agentColor, agentName, changedFiles, Collapse, diffTotal, CopyButton, FilePanel, Shimmer, ToolView } from "./parts";
-import { DiffCounts } from "./diff";
-import { AttachmentTile } from "../attachments";
-import { ContextGroup, RetryReason, RetryTitle, StepsGroup, type Item } from "./steps";
-import { loadOlder, compacting, compactionsOf } from "./remote";
-import { tokenCount } from "../usage";
-import type { SessionCompaction } from "@nabu/protocol";
-import { markText, piecesOf } from "../marks";
-
-type Group = { key: string; kind: "part" | "context" | "steps" | "compaction"; items: Item[]; record?: SessionCompaction };
-type Turn = { user: Message; assistants: Message[] };
-
-const contextTools = new Set(["read", "glob", "grep", "list"]);
-const isStep = (part: Part) => part.type === "reasoning" || part.type === "retry" || (part.type === "tool" && part.tool !== "agent" && part.tool !== "ask");
-const isContext = (part: Part) => part.type === "tool" && contextTools.has(part.tool) && part.state.status !== "error";
-const sameKeys = (a: string[], b: string[]) => a.length === b.length && a.every((key, index) => key === b[index]);
-
-// Reads ids, kinds and statuses, and whether a text is empty: streamed text regroups the turn only once, when it starts
-function visible(part: Part) {
-  if (part.type === "text" && !part.text.trim()) return false;
-  if (part.type === "reasoning") return preferences.chat.reasoning;
-  if (part.type === "tool" && part.tool === "ask") return part.state.status !== "running" && part.state.status !== "pending";
-  return true;
-}
-
-function groupContext(items: Item[]) {
-  const groups: Group[] = [];
-  let run: Item[] = [];
-  const flush = () => {
-    if (run.length) groups.push({ key: `context:${run[0].part.id}`, kind: "context", items: run });
-    run = [];
-  };
-  for (const item of items) {
-    if (isContext(item.part)) { run.push(item); continue; }
-    flush();
-    groups.push({ key: `part:${item.part.id}`, kind: "part", items: [item] });
-  }
-  flush();
-  return groups;
-}
-
-// Tools, retries and reasoning between two texts fold into one steps group once there are 2+ tools or retries
-function groupItems(items: Item[]) {
-  const groups: Group[] = [];
-  let run: Item[] = [];
-  const flush = () => {
-    if (run.filter(item => item.part.type === "tool" || item.part.type === "retry").length >= 2) groups.push({ key: `steps:${run[0].part.id}`, kind: "steps", items: run });
-    else groups.push(...groupContext(run));
-    run = [];
-  };
-  for (const item of items) {
-    if (isStep(item.part)) { run.push(item); continue; }
-    flush();
-    groups.push(...groupContext([item]));
-  }
-  flush();
-  return groups;
-}
-
-function duration(turn: Turn) {
-  const first = turn.assistants[0];
-  const last = turn.assistants.at(-1);
-  if (!first || !last?.completed) return "";
-  const total = Math.round((last.completed - first.created) / 1000);
-  return total < 60 ? tr().chat.seconds(total) : tr().chat.minutes(Math.floor(total / 60), total % 60);
-}
-
-function TextView(props: { part: TextPart; live: boolean; meta?: string; interrupted?: boolean }) {
-  const text = paced(() => props.part.text, () => props.live);
-  return <div class="text-part">
-    <Markdown text={text()} live={props.live} />
-    <Show when={props.meta !== undefined}>
-      <div class="text-meta" classList={{ interrupted: props.interrupted }}>
-        <CopyButton text={() => props.part.text} label={tr().chat.copyResponse} />
-        <span>{props.meta}</span>
-      </div>
-    </Show>
-  </div>;
-}
-
-function ReasoningView(props: { part: TextPart; live: boolean }) {
-  const text = paced(() => props.part.text, () => props.live);
-  return <Markdown class="reasoning-part" text={text()} live={props.live} />;
-}
-
-function GroupView(props: { group: Accessor<Group | undefined>; busy: boolean; meta?: string; interrupted?: boolean; onOpen: (chatId: string) => void }) {
-  return <Show when={props.group()}>{group => <Switch>
-    <Match when={group().record}>{record => <CompactionDivider record={record()} />}</Match>
-    <Match when={group().kind === "steps"}><StepsGroup id={group().key} items={group().items} busy={props.busy} /></Match>
-    <Match when={group().kind === "context"}><ContextGroup id={group().key} parts={group().items.map(item => item.part as ToolPart)} busy={props.busy} /></Match>
-    <Match when={group().items[0]}>{item => {
-      const live = () => !item().message.completed;
-      return <Switch>
-        <Match when={item().part.type === "text"}><TextView part={item().part as TextPart} live={live()} meta={props.meta} interrupted={props.interrupted} /></Match>
-        <Match when={item().part.type === "reasoning"}><ReasoningView part={item().part as TextPart} live={live()} /></Match>
-        <Match when={item().part.type === "tool"}><ToolView part={item().part as ToolPart} onOpen={props.onOpen} /></Match>
-        <Match when={item().part.type === "retry" && item().part as RetryPart}>{part =>
-          <Collapse id={part().id} class="tool" head={<RetryTitle part={part()} message={item().message} />}><RetryReason text={part().error} /></Collapse>}</Match>
-      </Switch>;
-    }}</Match>
-  </Switch>}</Show>;
-}
-
-function CompactionDivider(props: { record: SessionCompaction }) {
-  const saved = () => tokenCount(Math.max(0, props.record.tokensBefore - props.record.tokensAfter));
-  return <div class="turn-divider"><span />{props.record.stopped ? tr().chat.compactionStopped : tr().chat.compacted(saved(), tokenCount(props.record.tokensBefore))}<span /></div>;
-}
-
-function UserMessage(props: { message: Message }) {
-  // A message from the demo or still on its way has only its text
-  const pieces = createMemo(() => props.message.parts.some(part => part.type === "mark") ? piecesOf(props.message.parts) : [props.message.text ?? ""]);
-  const time = () => new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(props.message.created);
-  return <div class="user-message">
-    <Show when={props.message.attachments?.length}><div class="user-files"><For each={props.message.attachments}>{file => <AttachmentTile file={file} />}</For></div></Show>
-    <Show when={props.message.text}><div ref={wholeWidth} class="user-text"><For each={pieces()}>{piece =>
-      typeof piece === "string" ? piece : <span class="mark">{markText(piece)}</span>}</For></div></Show>
-    <div class="user-meta"><span>{time()}</span><CopyButton text={() => props.message.text ?? ""} label={tr().chat.copyMessage} /></div>
-  </div>;
-}
-
-// Net changes of the turn, one entry per file
-function DiffSummary(props: { id: string; tools: ToolPart[] }) {
-  const files = createMemo(() => {
-    const byPath = new Map<string, FileChange>();
-    for (const tool of props.tools) {
-      for (const file of changedFiles(tool)) {
-        const known = byPath.get(file.relativePath);
-        byPath.set(file.relativePath, known
-          ? { ...known, patch: `${known.patch}\n${file.patch}`, additions: known.additions + file.additions, deletions: known.deletions + file.deletions }
-          : file);
-      }
-    }
-    return [...byPath.values()];
-  });
-  const total = () => diffTotal(files());
-  return <Show when={files().length}>
-    <Collapse id={props.id} class="tool diff-summary" head={<span class="tool-label"><span class="tool-title">{tr().chat.changed(files().length)}</span><DiffCounts additions={total().additions} deletions={total().deletions} /></span>}>
-      <div class="file-list"><For each={files()}>{file => <FilePanel file={file} id={`${props.id}:${file.relativePath}`} defaultOpen={false} />}</For></div>
-    </Collapse>
-  </Show>;
-}
-
-function TurnView(props: { chat: Chat; turn: Accessor<Turn | undefined>; last: boolean; height?: number; watch: (turn: HTMLElement) => void; onOpen: (chatId: string) => void }) {
-  const turn = () => props.turn()!;
-  const busy = () => props.last && props.chat.busy;
-  const itemsOf = (message: Message) => message.parts.filter(visible).map(part => ({ part, message }));
-  const items = createMemo(() => turn().assistants.flatMap(itemsOf));
-  const compactions = createMemo(() => compactionsOf(props.chat.id), [], { equals: (a, b) => a.length === b.length && a.every((record, index) => record.id === b[index].id) });
-  const dividersAfter = (messageId: string): Group[] => compactions().filter(record => record.afterMessageID === messageId)
-    .map(record => ({ key: `compaction:${record.id}`, kind: "compaction", items: [], record }));
-  // A compaction splits the groups: tools before and after it never fold into one
-  const groups = createMemo(() => {
-    const result = dividersAfter(turn().user.id);
-    let run: Item[] = [];
-    const flush = () => { result.push(...groupItems(run)); run = []; };
-    for (const message of turn().assistants) {
-      run.push(...itemsOf(message));
-      const dividers = dividersAfter(message.id);
-      if (!dividers.length) continue;
-      flush();
-      result.push(...dividers);
-    }
-    flush();
-    return result;
-  });
-  const keys = createMemo(() => groups().map(group => group.key), [], { equals: sameKeys });
-  const byKey = createMemo(() => new Map(groups().map(group => [group.key, group])));
-  const failed = () => turn().assistants.find(message => message.error?.kind === "failed")?.error;
-  const interrupted = () => turn().assistants.some(message => message.error?.kind === "aborted");
-  const lastText = createMemo(() => items().findLast(item => item.part.type === "text")?.part.id);
-  const meta = () => {
-    const model = turn().assistants.at(-1)?.model;
-    return [model, duration(turn()), interrupted() ? tr().chat.interrupted : ""].filter(Boolean).join(" · ");
-  };
-  const stage = () => {
-    const phase = compacting[props.chat.id];
-    if (phase) return tr().chat.stage[phase === "waiting" ? "waiting" : "compacting"];
-    const last = turn().assistants.flatMap(message => message.parts).at(-1);
-    if (!preferences.chat.responseStages) return tr().chat.stage.thinking;
-    return tr().chat.stage[!last ? "waiting" : last.type === "reasoning" ? "thinking" : "working"];
-  };
-  const edits = createMemo(() => busy() || !preferences.chat.diffSummary ? [] : items().flatMap(item => item.part.type === "tool" && (item.part.tool === "edit" || item.part.tool === "write") ? [item.part] : []));
-
-  // Read again when the turn settles, so it takes the height it had as the last one
-  return <div ref={props.watch} class="turn" classList={{ settled: !props.last }} data-turn={turn().user.id}
-    style={!props.last && props.height ? { "contain-intrinsic-size": `auto ${props.height}px` } : undefined}>
-    <UserMessage message={turn().user} />
-    <div class="turn-reply">
-      <For each={keys()}>{key => {
-        const group = () => byKey().get(key);
-        const ownsMeta = () => !busy() && group()?.kind === "part" && group()?.items[0].part.id === lastText();
-        return <GroupView group={group} busy={busy() && keys().at(-1) === key} meta={ownsMeta() ? meta() : undefined} interrupted={interrupted()} onOpen={props.onOpen} />;
-      }}</For>
-      <Show when={busy() && !props.chat.ask}><div class="turn-status"><span class="status-spinner" aria-hidden="true"><i /><i /><i /></span><Shimmer text={stage()} active /></div></Show>
-      <DiffSummary id={`diffs:${turn().user.id}`} tools={edits()} />
-      <Show when={failed()}>{error => <div class="error-block">
-        <div class="error-card">{error().message}</div>
-        <div class="text-meta"><CopyButton text={() => error().message ?? ""} label={tr().chat.copyError} /></div>
-      </div>}</Show>
-      <Show when={interrupted() && !busy()}><div class="turn-divider"><span />{tr().chat.interrupted}<span /></div></Show>
-    </div>
-  </div>;
-}
+import { answered } from "./failure";
+import { createGlide } from "./glide";
+import { chats } from "./model";
+import { agentColor, agentName } from "./parts";
+import { loadOlder } from "./remote";
+import { sameKeys } from "./steps";
+import { TurnView, type Turn } from "./turn";
 
 // Where each chat was left (null: at the bottom) and how tall its turns were. Turns off screen are not laid out,
 // so a chat opened again would guess their heights and shift; with the sizes it had, it opens where it was.
@@ -226,46 +26,128 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
   });
   const keys = createMemo(() => turns().map(turn => turn.user.id), [], { equals: sameKeys });
   const byKey = createMemo(() => new Map(turns().map(turn => [turn.user.id, turn])));
+  const lastAnswered = createMemo(() => turns().findLastIndex(turn => turn.assistants.some(answered)));
   let scroller!: HTMLDivElement;
   let content!: HTMLDivElement;
+  // At the end of the chat: the view goes along with the answer
   let stick = true;
+  // A press stopped the view on its way: it goes on once the end is near again or what was opened is closed
+  let paused = false;
+  let opened = 0;
+  // Empty room under the messages, left by what the user closed: the answer fills it before the view moves
+  let blank = 0;
+  let top = 0;
   let clicked = 0;
+  let leftAt = 0;
+  // Высота ленты со сменой хода меняется скачком, а не ростом ответа
+  let jumped = true;
+  let foot: HTMLElement | undefined;
   let width = 0;
-  let pinned = -1;
   let natural = 0;
+  let bottomPad = 0;
 
-  const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
+  const near = 60;
   const padding = () => parseFloat(getComputedStyle(content).paddingBottom);
-  // The column never gets shorter than what is on screen: collapsing a tool can't drag the view up.
-  // The room under the messages stays outside the floor, so the composer or a question shrinking frees it at once
-  const holdBottom = () => { content.style.minHeight = `calc(${scroller.scrollTop + scroller.clientHeight - padding()}px + var(--chat-pad))`; };
-  // Held only from a press in the chat: turns resizing on their own must not leave empty space below
-  const held = () => !!content.style.minHeight;
-  const release = () => { content.style.minHeight = ""; };
+  const viewEnd = () => scroller.scrollTop + scroller.clientHeight;
+  // How far the view can still go down
+  const room = () => scroller.scrollHeight - scroller.clientHeight;
+  const below = () => room() - scroller.scrollTop;
+  // The room for the composer stays outside the floor, so a composer or a question shrinking frees it at once
+  const setFloor = (height: number) => { content.style.minHeight = `calc(${height - padding()}px + var(--chat-pad))`; };
+  const setBlank = (height: number) => {
+    blank = Math.max(0, height);
+    if (blank) setFloor(natural + blank);
+    else content.style.minHeight = "";
+  };
   // Where the messages and the room under them end, whatever the floor holds
   const naturalHeight = () => {
     const last = content.lastElementChild as HTMLElement | null;
     return (last ? last.offsetTop + last.offsetHeight : 0) + padding();
   };
-  // Text reflows when the column width changes; the old floor would leave empty space below the messages
-  const releaseOnReflow = () => {
-    if (content.clientWidth === width) return;
-    width = content.clientWidth;
-    release();
-  };
   const follow = () => {
-    scroller.scrollTop = scroller.scrollHeight;
-    pinned = scroller.scrollTop;
+    scroller.scrollTop = room() - glide.page();
+    top = scroller.scrollTop;
+  };
+  const paint = () => {
+    if (foot) foot.style.transform = glide.foot() ? `translateY(${-glide.foot()}px)` : "";
+    if (stick) follow();
+  };
+  const glide = createGlide(paint);
+  onCleanup(() => glide.stop());
+  // Scroll anchoring fights the view that follows the answer; away from the bottom it keeps what is being read in place
+  const setStick = (next: boolean) => {
+    stick = next;
+    paused = false;
+    scroller.style.overflowAnchor = next ? "none" : "";
+    glide.stopPage();
+  };
+  // From this far above the end the view goes down smoothly, with the next words
+  const comeBack = (gap: number) => {
+    setStick(true);
+    glide.holdPage(Math.max(0, gap));
+  };
+  // The answer grew: the line under it catches up smoothly, and so does the view by the part that went past its end
+  const growBy = (grown: number, past: number) => {
+    const line = content.lastElementChild?.querySelector<HTMLElement>(".turn-foot") ?? undefined;
+    if (line !== foot || jumped) {
+      if (foot) foot.style.transform = "";
+      glide.stopFoot();
+      glide.stopPage();
+    } else if (chat()?.busy) {
+      glide.grow(grown, Math.min(grown, past), stick ? room() : 0);
+      // Right away, before the frame is drawn: the jump itself never reaches the screen
+      paint();
+    }
+    foot = line;
+    jumped = false;
+  };
+  // What a press opens or closes moves only what is under it, never the view
+  let handledAt = 0;
+  const byHand = () => {
+    const now = performance.now();
+    // The same fold is still moving: its frames follow one another, even slow ones
+    if (now - clicked >= 300 && !(foldsMoving() && now - handledAt < 300)) return false;
+    handledAt = now;
+    return true;
+  };
+  const pause = () => {
+    setStick(false);
+    paused = true;
+    opened = 0;
+  };
+  const onPress = () => {
+    clicked = performance.now();
+    if (stick && below()) pause();
+    // Before anything closes: the browser would pull the view up on the very first frame
+    setFloor(Math.max(natural + blank, viewEnd()));
+  };
+  const keepView = () => {
+    setBlank(viewEnd() - natural);
+    if (blank && !stick) setStick(true);
+    else if (stick && below()) pause();
+  };
+  // Scrolling inside a tool's output leaves the chat where it is
+  const scrollsInside = (event: WheelEvent) => {
+    for (let element = event.target as Element | null; element && element !== scroller; element = element.parentElement) if (element.scrollTop > 0) return true;
+    return false;
+  };
+  const onWheel = (event: WheelEvent) => {
+    if (event.deltaY >= 0 || !scroller.scrollTop || scrollsInside(event)) return;
+    leftAt = performance.now();
+    setStick(false);
   };
   const onScroll = () => {
     // Leaving the chat scrolls the detached list to its top; that is not where the user was
     if (!scroller.isConnected) return;
-    // The event of our own scroll comes a frame late; content that grew meanwhile must not read as the user leaving the bottom
-    if (stick && scroller.scrollTop === pinned) follow();
-    else stick = nearBottom();
-    if (held()) holdBottom();
+    const from = top;
+    top = scroller.scrollTop;
+    if (top !== from) paused = false;
+    // Up is the user leaving; down to the end is the user coming back. Our own scroll has already moved top
+    if (top < from && below() > 1) setStick(false);
+    else if (!stick && performance.now() - leftAt > 300 && (below() <= 1 || top > from && below() < near)) comeBack(below());
+    if (blank) setBlank(Math.min(blank, viewEnd() - natural));
     remember();
-    if (scroller.scrollTop < 400) showOlder();
+    if (top < 400) showOlder();
   };
   function remember() {
     if (stick) return void views.set(props.chatId, null);
@@ -282,17 +164,27 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
 
   // Follows the bottom while the user stays there; what the user expands stays where it is
   const observer = new ResizeObserver(entries => {
-    releaseOnReflow();
     rememberLast(entries);
-    const before = natural;
+    // Text reflows when the column width changes: the old empty room means nothing there
+    const reflowed = content.clientWidth !== width;
+    width = content.clientWidth;
+    const before = natural, under = padding(), hand = byHand();
     natural = naturalHeight();
-    if (performance.now() - clicked < 300) stick = nearBottom();
-    else {
-      // Shrinking on its own (steps folding, a question closing) must not leave the floor's empty space on screen
-      if (natural < before) release();
-      if (stick) follow();
+    const grown = natural - before;
+    const folded = takeFolded();
+    if (hand) {
+      keepView();
+      opened += folded;
+    } else if (!stick && performance.now() - leftAt > 300) {
+      const gap = before + blank - viewEnd();
+      if (gap <= 1 || paused && (gap < near || opened <= 0)) comeBack(gap);
     }
-    if (held()) holdBottom();
+    const past = Math.max(0, grown - blank);
+    if (!hand) setBlank(reflowed ? 0 : grown > 0 ? blank - grown : blank);
+    // A taller composer moves the bottom too, but that is not the answer growing
+    growBy(grown - folded - (under - bottomPad), hand ? 0 : past);
+    bottomPad = under;
+    if (stick && !hand) follow();
     // A page shorter than the screen gives nothing to scroll, so the next one comes right away
     if (scroller.scrollTop < 400) showOlder();
   });
@@ -311,16 +203,18 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
 
   onMount(() => {
     width = content.clientWidth;
+    scroller.addEventListener("click", onPress, { capture: true });
     // The border box also changes with the room under the messages, so a growing composer keeps the bottom in view
     observer.observe(content, { box: "border-box" });
     observer.observe(scroller);
     const view = views.get(props.chatId);
     const anchor = view && content.querySelector<HTMLElement>(`[data-turn="${CSS.escape(view.turn)}"]`);
+    setStick(!(view && anchor));
     if (view && anchor) {
-      stick = false;
       scroller.scrollTop = anchor.offsetTop - view.offset;
     } else follow();
     natural = naturalHeight();
+    bottomPad = padding();
     onCleanup(() => {
       observer.disconnect();
       for (const turn of content.querySelectorAll<HTMLElement>(".turn")) if (turn.offsetHeight) turnHeights.set(turn.dataset.turn!, turn.offsetHeight);
@@ -329,9 +223,14 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
   // A new turn at the bottom brings the view down to it, not to an old floor; older ones loaded above do not
   const lastKey = createMemo(() => keys().at(-1));
   createEffect(on(lastKey, () => {
-    stick = true;
-    release();
+    jumped = true;
+    setBlank(0);
+    setStick(true);
   }, { defer: true }));
+  // Turns that come with the history are shown as they are, a message sent just now arrives
+  let loaded = false;
+  createEffect(() => { keys(); loaded = !!chat()?.ready; });
+  const isFresh = (key: string) => !!byKey().get(key)?.user.pending || loaded && key === keys().at(-1);
 
   return <>
     <Show when={chat()?.parentId}>
@@ -340,11 +239,11 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
         <span class="agent-title" style={{ color: agentColor(chat()?.agent ?? "") }}>{agentName(chat()?.agent)}</span>
       </div>
     </Show>
-    <div ref={scroller} class="chat-scroll" classList={{ agent: !!chat()?.parentId }} onScroll={onScroll}
-      onPointerDown={() => { clicked = performance.now(); holdBottom(); }} onClick={() => { clicked = performance.now(); }}>
+    <div ref={scroller} class="chat-scroll" classList={{ agent: !!chat()?.parentId }} onScroll={onScroll} onWheel={onWheel}
+     >
       <div ref={content} class="chat-column">
         <Show when={chat()}>{current => <For each={keys()}>{(key, index) =>
-          <TurnView chat={current()} turn={() => byKey().get(key)} last={index() === keys().length - 1} height={turnHeights.get(key)} watch={watchTurn} onOpen={props.onOpen} />}</For>}</Show>
+          <TurnView chat={current()} turn={() => byKey().get(key)} last={index() === keys().length - 1} recovered={index() < lastAnswered()} fresh={isFresh(key)} height={turnHeights.get(key)} watch={watchTurn} onOpen={props.onOpen} />}</For>}</Show>
       </div>
     </div>
   </>;

@@ -267,3 +267,34 @@ async fn thoughts_cut_at_max_tokens_end_in_an_error() {
     }
     assert!(failed.is_some_and(|e| e.contains("MAX_TOKENS")));
 }
+
+async fn failure_of(body: &str) -> ncore::Error {
+    let (net, _, plugin, core) = setup();
+    net.replies.lock().unwrap().push_back(reply(200, body));
+    let endpoint = AiStudio::endpoint().with_plugin(plugin.clone());
+    let mut generation = core.generate(&endpoint, &hi(true), &GenerateOptions::default(), &CancelToken::new()).await.unwrap();
+    while let Some(event) = generation.next().await {
+        if let Err(error) = event {
+            return error;
+        }
+    }
+    panic!("the stream went through");
+}
+
+#[tokio::test]
+async fn a_refused_prompt_names_the_reason_and_keeps_the_answer() {
+    let ncore::Error::Provider(error) = failure_of("[[[null,[4],[5]]]]").await else { panic!("a provider error") };
+    assert_eq!((error.kind, error.code.as_deref()), (ncore::core::ErrorKind::Blocked, Some("PROHIBITED_CONTENT")));
+    assert!(String::from_utf8_lossy(&error.raw).contains("[null,[4],[5]]"));
+}
+
+#[tokio::test]
+async fn a_cut_answer_keeps_what_the_site_sent_last() {
+    let body = r#"[[[[[[[null,"hi"]],"model"]]]],null,[13,"Internal error"]]"#;
+    let ncore::Error::Transport(error) = failure_of(body).await else { panic!("a transport error") };
+    let last = String::from_utf8(error.last.unwrap().to_vec()).unwrap();
+    assert!(error.cut && last.contains("hi") && last.contains("Internal error"), "{last}");
+
+    let ncore::Error::Transport(error) = failure_of("[[[null,null,nu").await else { panic!("a transport error") };
+    assert!(error.cut && error.last.unwrap().ends_with(b"nu"));
+}

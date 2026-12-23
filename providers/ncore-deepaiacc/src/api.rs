@@ -211,6 +211,21 @@ fn error_info(code: &str) -> Option<(ErrorKind, &'static str)> {
     })
 }
 
+/// A refused model request with the server's whole answer. Account calls use `provider_error`:
+/// the server may repeat credentials there.
+pub(crate) fn model_error(status: Option<u16>, answer: &Value) -> ProviderError {
+    let mut error = provider_error(status, answer);
+    if let Some(text) = upstream_text(answer) {
+        error.message = text;
+    }
+    let mut body: Value = serde_json::from_slice(&error.raw).expect("serialized error");
+    body["error"]["message"] = json!(error.message);
+    // An error normalized twice keeps the first answer.
+    body["error"]["upstream"] = answer.pointer("/error/upstream").unwrap_or(answer).clone();
+    error.raw = Bytes::from(body.to_string());
+    error
+}
+
 pub(crate) fn provider_error(status: Option<u16>, value: &Value) -> ProviderError {
     let classified = ["/error/code", "/code", "/error/type", "/type"]
         .into_iter()
@@ -240,6 +255,16 @@ pub(crate) fn provider_error(status: Option<u16>, value: &Value) -> ProviderErro
     make_error(status, code, error_type, kind, message.into())
 }
 
+/// The server's own words about the error.
+fn upstream_text(answer: &Value) -> Option<String> {
+    ["/error/message", "/message", "/error"]
+        .into_iter()
+        .find_map(|path| answer.pointer(path).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
 fn make_error(
     status: Option<u16>,
     code: &str,
@@ -255,27 +280,29 @@ fn make_error(
         code: Some(code.into()),
         message,
         raw,
+        request_id: None,
     }
 }
 
 pub(crate) fn normalize_error(bytes: &mut Bytes, status: Option<u16>) {
     if status.is_some_and(|status| status >= 400) {
-        let value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
-        *bytes = provider_error(status, &value).raw;
+        let value = serde_json::from_slice(bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(bytes).into_owned()));
+        *bytes = model_error(status, &value).raw;
         return;
     }
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return;
     };
     if value.get("error").is_some_and(|e| !e.is_null()) || value["type"] == "error" {
-        let error = provider_error(status, &value);
+        let error = model_error(status, &value);
         let mut normalized: Value = serde_json::from_slice(&error.raw).expect("serialized error");
         if value["type"] == "error" {
             normalized["type"] = "error".into();
         }
         *bytes = Bytes::from(normalized.to_string());
     } else if value["type"] == "response.failed" && !value["response"]["error"].is_null() {
-        let error = provider_error(status, &json!({"error": value["response"]["error"]}));
+        let error = model_error(status, &json!({"error": value["response"]["error"]}));
         let normalized: Value = serde_json::from_slice(&error.raw).expect("serialized error");
         let mut value = value;
         value["response"]["error"] = normalized["error"].clone();

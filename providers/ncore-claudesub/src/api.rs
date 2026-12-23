@@ -91,21 +91,35 @@ impl From<Error> for CallError {
 
 pub(crate) async fn json_response(resp: HttpResponse, what: &str) -> Result<Value, CallError> {
     if !(200..300).contains(&resp.status) {
-        return Err(CallError {
-            error: fail(format!("{what} failed (HTTP {})", resp.status)),
-            retry_after: retry_after(&resp),
-        });
+        let (status, retry_after) = (resp.status, retry_after(&resp));
+        let words = read(resp, what).await.map(|raw| words(&raw)).unwrap_or_default();
+        return Err(CallError { error: fail(format!("{what} failed (HTTP {status}){words}")), retry_after });
     }
+    let bytes = read(resp, what).await?;
+    serde_json::from_slice(&bytes).map_err(|_| fail(format!("{what} returned invalid JSON")).into())
+}
+
+/// Only the message of a refusal: the rest of a sign-in answer may hold secrets.
+fn words(raw: &[u8]) -> String {
+    let answer: Value = serde_json::from_slice(raw).unwrap_or_default();
+    ["/error/message", "/error_description", "/message", "/error"]
+        .into_iter()
+        .find_map(|path| answer.pointer(path)?.as_str())
+        .map(|message| format!(": {message}"))
+        .unwrap_or_default()
+}
+
+async fn read(resp: HttpResponse, what: &str) -> Result<Bytes, Error> {
     let mut body = resp.body;
     let mut bytes = BytesMut::new();
     while let Some(chunk) = body.next().await {
         let chunk = chunk.map_err(Error::from)?;
         if bytes.len().saturating_add(chunk.len()) > MAX_BODY {
-            return Err(fail(format!("{what} response exceeds size limit")).into());
+            return Err(fail(format!("{what} response exceeds size limit")));
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| fail(format!("{what} returned invalid JSON")).into())
+    Ok(bytes.freeze())
 }
 
 pub(crate) fn json_request(url: &str, body: &Value) -> HttpRequest {
@@ -123,6 +137,14 @@ pub(crate) fn json_request(url: &str, body: &Value) -> HttpRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_sign_in_tells_the_message_and_nothing_else() {
+        let raw = br#"{"error":"invalid_grant","error_description":"Token expired","refresh_token":"secret"}"#;
+        assert_eq!(words(raw), ": Token expired");
+        assert_eq!(words(br#"{"error":{"message":"Busy"},"token":"secret"}"#), ": Busy");
+        assert_eq!(words(b"<html>secret</html>"), "");
+    }
 
     #[test]
     fn retry_after_supports_seconds_http_dates_and_invalid_values() {

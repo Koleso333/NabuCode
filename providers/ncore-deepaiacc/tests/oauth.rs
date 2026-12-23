@@ -372,6 +372,7 @@ async fn transport_failure_is_redacted_and_never_retried() {
         let net = Mock::new(Err(TransportError {
             message: "PRIVATE_TRANSPORT_MARKER private-test-code".into(),
             connect,
+            ..TransportError::new("")
         }));
         let (login, state) = login();
         let error = oauth::finish_login(&net, login, &state, "private-test-code")

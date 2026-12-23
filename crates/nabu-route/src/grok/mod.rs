@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::join_all;
-use crate::types::{Account, AccountStatus, Event, Model, ModelRef, Provider, Quota};
+use crate::types::{Account, AccountStatus, Event, Model, ModelRef, Provider, Quota, Refusal};
 use ncore::GenerateOptions;
 use ncore::rt::{BoxFuture, boxed};
 use ncore_grokacc::{Billing, CredentialStore, Credentials, FreeUsage, GrokAcc, oauth};
@@ -35,6 +35,8 @@ struct Entry {
     billing: Option<Billing>,
     models: Vec<Model>,
     status: AccountStatus,
+    /// Grok's own words about the free limit it reported.
+    refused: Option<String>,
     checking: bool,
 }
 
@@ -45,7 +47,7 @@ impl Entry {
         } else if self.status == AccountStatus::Work && self.plugin.free_usage_reported_exhausted()
         {
             AccountStatus::Limit {
-                message: FREE_LIMIT_MESSAGE.into(),
+                message: self.refused.clone().unwrap_or_else(|| FREE_LIMIT_MESSAGE.into()),
             }
         } else {
             self.status.clone()
@@ -53,14 +55,12 @@ impl Entry {
     }
 
     fn supports(&self, model: &ModelRef) -> bool {
-        self.status == AccountStatus::Work
-            && self.models.iter().any(|known| {
-                known.id == model.model_id
-                    && model
-                        .variant
-                        .as_ref()
-                        .is_none_or(|effort| known.efforts.contains(effort))
-            })
+        self.status == AccountStatus::Work && self.refusal(model).is_none()
+    }
+
+    /// Why a working account cannot take `model`, if it can't.
+    fn refusal(&self, model: &ModelRef) -> Option<Refusal> {
+        Refusal::of_effort(&self.models, model)
     }
 
     fn quota(&self) -> Option<Quota> {
@@ -149,6 +149,11 @@ impl GrokAccounts {
             .iter()
             .map(|entry| self.row(entry))
             .collect()
+    }
+
+    /// Why the account behind `key` cannot take `model` though it works.
+    pub(crate) fn refusal(&self, key: &str, model: &crate::types::ModelRef) -> Option<crate::types::Refusal> {
+        self.state.lock().unwrap().entries.iter().find(|entry| entry.key == key).and_then(|entry| entry.refusal(model))
     }
 
     pub(crate) fn details(&self) -> Vec<crate::types::AccountDetails> {
@@ -435,15 +440,16 @@ impl GrokAccounts {
         })
     }
 
-    pub fn limited(&self, key: &str) -> bool {
+    pub fn limited(&self, key: &str, message: &str) -> bool {
         {
-            let state = self.state.lock().unwrap();
-            let Some(entry) = state.entries.iter().find(|entry| entry.key == key) else {
+            let mut state = self.state.lock().unwrap();
+            let Some(entry) = state.entries.iter_mut().find(|entry| entry.key == key) else {
                 return false;
             };
             if !entry.plugin.free_usage_reported_exhausted() {
                 return false;
             }
+            entry.refused = Some(message.to_owned());
             let usage = entry.plugin.free_usage();
             self.file
                 .update(key, |saved| saved.credentials.usage = usage);
@@ -515,6 +521,7 @@ fn entry(
         billing: None,
         models: Vec::new(),
         status: AccountStatus::Unchecked,
+        refused: None,
         checking: false,
     }
 }
@@ -534,6 +541,23 @@ fn model_row(model: ncore_grokacc::Model) -> Model {
         images: false,
         fast: false,
         older: false,
+    }
+}
+
+#[cfg(test)]
+impl GrokAccounts {
+    /// A working account with one model, for tests; returns its key.
+    pub(crate) fn seed(&self, model: Model) -> String {
+        let saved: SavedAccount = serde_json::from_value(serde_json::json!({
+            "credentials": {"access_token":"t","refresh_token":null,"expires_at":0,"user_id":"u"},
+            "usage": {"entries":[],"reported":{"at":chrono::Utc::now().timestamp_millis(),"used":100,"limit":100,"local":0}},
+        })).unwrap();
+        let key = "grok".to_owned();
+        let mut entry = entry(&self.file, key.clone(), Some("grok@example.test".into()), saved);
+        entry.models = vec![model];
+        entry.status = AccountStatus::Work;
+        self.state.lock().unwrap().entries.push(entry);
+        key
     }
 }
 
@@ -595,7 +619,7 @@ mod tests {
                 .as_deref(),
             Some(primary.as_str())
         );
-        assert!(!accounts.limited(&primary));
+        assert!(!accounts.limited(&primary, "busy"));
 
         let exhausted = serde_json::from_value(json!({
             "entries": [],
@@ -611,11 +635,8 @@ mod tests {
             state.entries[0].plugin =
                 Arc::new(GrokAcc::with_state(store, Default::default(), exhausted));
         }
-        assert!(accounts.limited(&primary));
-        assert!(matches!(
-            accounts.list()[0].status,
-            AccountStatus::Limit { .. }
-        ));
+        assert!(accounts.limited(&primary, "Free limit, back at noon"));
+        assert_eq!(accounts.list()[0].status, AccountStatus::Limit { message: "Free limit, back at noon".into() });
         for chat in ["existing", "new"] {
             assert_eq!(
                 accounts.route(chat, &model).unwrap().account.as_deref(),

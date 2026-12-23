@@ -96,8 +96,9 @@ pub(crate) async fn envelope(response: HttpResponse) -> Result<Value, Error> {
         .map_err(|_| fail(format!("invalid WorkBuddy JSON (HTTP {status})")))?;
     if !(200..300).contains(&status) {
         return Err(fail(format!(
-            "WorkBuddy account request failed (HTTP {status}, code {})",
-            value["code"]
+            "WorkBuddy account request failed (HTTP {status}, code {}): {}",
+            value["code"],
+            value["msg"].as_str().unwrap_or("no message")
         )));
     }
     Ok(value)

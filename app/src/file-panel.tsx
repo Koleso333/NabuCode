@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, type JSX } from "solid-js";
 import type { FileEntry, GitChange } from "@nabu/protocol";
 import { Button, Icon, IconButton, Label, Menu, Pressable, Spinner, type MenuEntry, type Point } from "./ui";
 import { VirtualList } from "./virtual-list";
@@ -9,7 +9,7 @@ import { localServer, request } from "./server";
 import { toMessage } from "./chat/remote";
 import { showFailure } from "./errors";
 import { Diff, DiffCounts } from "./chat/diff";
-import { changedFiles } from "./chat/parts";
+import { changedFiles } from "./chat/tools";
 import type { Message } from "./chat/model";
 import { childPath, collapseAll, fileTree, fullPath, nativePath, openInEditor, revealInExplorer, refreshFiles, showFiles, toggleFolder } from "./files";
 
@@ -47,6 +47,7 @@ function sessionChanges(messages: Message[]) {
 
 export function FilePanel(props: {
   directory: string; tab: FilesTab; onTab: (tab: FilesTab) => void; width: number; bottom: number; right: number;
+  leaving: boolean; motion: JSX.CSSProperties;
   onOpenFolder: () => void;
   onWidth: (width: number) => void; sessionId?: string; messages?: Message[]; onExpand: (diff: OpenedDiff) => void;
 }) {
@@ -202,7 +203,7 @@ export function FilePanel(props: {
     </>;
   }
 
-  return <aside class="files-panel" classList={{ "beside-browser": props.right > 0 }} style={{ width: `${props.width}px`, bottom: `${props.bottom}px`, right: `${props.right}px` }}>
+  return <aside class="files-panel" inert={props.leaving} style={{ width: `${props.width}px`, bottom: `${props.bottom}px`, right: `${props.right}px`, ...props.motion }}>
     <div class="files-panel-resize" onPointerDown={resize} />
     <div class="files-panel-head">
       <Pressable label={text().changes} class="file-tab" selected={props.tab === "changes"} onClick={() => props.onTab("changes")}>

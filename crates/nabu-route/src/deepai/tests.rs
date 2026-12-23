@@ -73,7 +73,7 @@ fn snapshot(remaining: &str, granted: &str) -> AccountSnapshot {
     }
 }
 
-fn add(manager: &DeepAIAccounts, id: &str, remaining: &str, granted: &str) -> String {
+pub(crate) fn add(manager: &DeepAIAccounts, id: &str, remaining: &str, granted: &str) -> String {
     let generation = manager.state.lock().unwrap().generation;
     manager
         .accept_login(generation, login_account(id, id))
@@ -555,10 +555,10 @@ fn only_successful_explicit_check_clears_refusals_and_keeps_native_tier() {
     let entry = &mut state.entries[0];
     assert!(matches!(entry.report.status, AccountStatus::Limit { .. }));
     checked(entry, check::report(snapshot("0", "78")), false);
-    assert!(entry.blocked.contains("glm-5.3-flash"));
+    assert!(entry.blocked.contains_key("glm-5.3-flash"));
     assert!(matches!(entry.report.status, AccountStatus::Limit { .. }));
     checked(entry, Err("metadata unavailable".into()), true);
-    assert!(entry.blocked.contains("glm-5.3-flash"));
+    assert!(entry.blocked.contains_key("glm-5.3-flash"));
     checked(entry, check::report(snapshot("0", "78")), true);
     assert!(entry.blocked.is_empty());
     assert_eq!(entry.report.status, AccountStatus::Work);

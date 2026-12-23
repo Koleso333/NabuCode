@@ -164,7 +164,7 @@ pub async fn checked(
     let response = net
         .send(req)
         .await
-        .map_err(|_| err("Claude Chat transport failed"))?;
+        .map_err(|e| err(format!("Claude Chat transport failed: {e}")))?;
     if !(200..300).contains(&response.status) {
         let status = response.status;
         let html = response
@@ -186,8 +186,8 @@ pub async fn checked(
             ));
         }
         return Err(err(format!(
-            "Claude Chat returned HTTP {}; request was not automatically retried",
-            status
+            "Claude Chat returned HTTP {status}; request was not automatically retried: {}",
+            String::from_utf8_lossy(&body).chars().take(500).collect::<String>()
         )));
     }
     Ok(response)
@@ -246,6 +246,9 @@ pub fn generation_error(status: Option<u16>, value: &Value) -> Value {
     if let Some(claim) = limit.and_then(|l| l["representativeClaim"].as_str()) {
         error["details"]["limit_claim"] = json!(claim);
     }
+    if !value.is_null() {
+        error["upstream"] = value.clone();
+    }
     json!({"type": "error", "error": error})
 }
 
@@ -295,7 +298,7 @@ pub async fn checked_generation(
     let response = net
         .send(req)
         .await
-        .map_err(|_| crate::failure("Claude Chat transport failed"))?;
+        .map_err(|e| crate::failure(format!("Claude Chat transport failed: {e}")))?;
     if (200..300).contains(&response.status) {
         return Ok(response);
     }
@@ -304,8 +307,9 @@ pub async fn checked_generation(
         .header("content-type")
         .is_some_and(|v| v.contains("text/html"));
     let bytes = read(response).await.map_err(crate::failure)?;
-    let raw: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    let error = if status == 403 && html {
+    let raw: Value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    let mut error = if status == 403 && html {
         generation_error(
             Some(status),
             &json!({"error":{"type":"permission_error","message":"Claude Chat requires a browser security check; the session was not marked expired"}}),
@@ -322,6 +326,7 @@ pub async fn checked_generation(
     } else {
         generation_error(Some(status), &raw)
     };
+    error["error"]["upstream"] = raw;
     Err(ncore::Error::Provider(ncore::core::ProviderError::parse(
         ncore::Format::AnthropicMessages,
         Some(status),

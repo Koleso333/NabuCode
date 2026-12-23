@@ -1095,7 +1095,7 @@ async fn agent_executes_interleaved_tools_and_replays_full_results_and_reasoning
 }
 
 #[tokio::test]
-async fn model_errors_keep_safe_diagnostics_when_the_provider_code_is_missing_or_unknown() {
+async fn model_errors_keep_the_whole_answer_when_the_provider_code_is_missing_or_unknown() {
     let mock = Arc::new(Mock::default());
     mock.startup();
     mock.push(response(
@@ -1130,19 +1130,19 @@ async fn model_errors_keep_safe_diagnostics_when_the_provider_code_is_missing_or
             429,
             ErrorKind::RateLimited,
             "rate_limit_error",
-            "DeepAI rate limit reached.",
+            "private text",
         ),
         (
             429,
             ErrorKind::Overloaded,
             "overloaded_error",
-            "DeepAI is overloaded.",
+            "private text",
         ),
         (
             429,
             ErrorKind::RateLimited,
             "deepai_error",
-            "DeepAI request failed (HTTP 429).",
+            "private text",
         ),
         (
             502,
@@ -1167,7 +1167,7 @@ async fn model_errors_keep_safe_diagnostics_when_the_provider_code_is_missing_or
         assert_eq!(error.kind, kind);
         assert_eq!(error.code.as_deref(), Some(code));
         assert_eq!(error.message, message);
-        assert!(!String::from_utf8_lossy(&error.raw).contains("private"));
+        assert!(String::from_utf8_lossy(&error.raw).contains("private"));
     }
     assert_eq!(mock.requests().len(), 6);
 }
@@ -1203,7 +1203,7 @@ async fn streamed_error_and_redirect_never_become_success() {
     };
     assert_eq!(error.kind, ErrorKind::Overloaded);
     assert_eq!(error.status, None);
-    assert!(!String::from_utf8_lossy(&error.raw).contains("private text"));
+    assert!(String::from_utf8_lossy(&error.raw).contains("private text"));
     assert!(
         core.generate(
             &ep,

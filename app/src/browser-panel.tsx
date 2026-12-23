@@ -1,4 +1,4 @@
-import { createMemo, createEffect, createSignal, For, on, Show } from "solid-js";
+import { createMemo, createEffect, createSignal, For, on, Show, type JSX } from "solid-js";
 import type { BrowserTab } from "@nabu/protocol";
 import { tr } from "./i18n";
 import { Icon, IconButton, Menu, Spinner, Tab, TabStrip, type MenuEntry, type Point } from "./ui";
@@ -9,7 +9,7 @@ import { preferences } from "./preferences";
 import { browserView } from "./browser-view";
 
 /** The right panel of a chat's browser tabs: the tabs, the address row and the page of the shown tab. */
-export function BrowserPanel(props: { session: string | null; width: number; bottom: number; onWidth: (width: number) => void; onHide: () => void }) {
+export function BrowserPanel(props: { session: string | null; width: number; visible: number; edge: number; bottom: number; leaving: boolean; motion: JSX.CSSProperties; onWidth: (width: number) => void; onHide: () => void }) {
   const text = () => tr().browser;
   const list = () => props.session ? browserTabsOf(props.session) : [];
   const active = () => props.session ? activeBrowserTab(props.session) : undefined;
@@ -76,7 +76,8 @@ export function BrowserPanel(props: { session: string | null; width: number; bot
     setMenu({ x: box.right - 234, y: box.bottom + 4, owner: button });
   };
 
-  return <aside class="browser-panel" style={{ width: `${props.width}px`, bottom: `${props.bottom}px` }}>
+  return <aside class="browser-panel" inert={props.leaving} style={{ "--left-edge": props.edge, width: `${props.visible}px`, bottom: `${props.bottom}px` }}>
+    <div class="browser-sheet" style={{ width: `${props.width}px`, ...props.motion }}>
     <div class="files-panel-resize" onPointerDown={resize} />
     <div class="browser-row browser-tabs" style={{ "--tabs": list().length }}>
       <TabStrip class="browser-tab-list" selected={activeId()}><For each={list()}>{item => <Tab id={item.id} label={titleOf(item, text().newTab)} selected={item.id === active()?.id}
@@ -100,6 +101,7 @@ export function BrowserPanel(props: { session: string | null; width: number; bot
     </div>}</Show>
     <div ref={screen} class="browser-screens" />
     <Show when={!props.session}><div class="browser-empty">{text().noSession}</div></Show>
+    </div>
     <Menu at={menu()} label={text().more} entries={entries()} onClose={() => setMenu(undefined)} />
   </aside>;
 }

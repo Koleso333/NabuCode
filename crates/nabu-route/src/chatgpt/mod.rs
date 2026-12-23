@@ -1,5 +1,5 @@
 mod check;
-mod codex;
+pub(crate) mod codex;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -139,6 +139,11 @@ impl ChatGptAccounts {
             .iter()
             .map(|e| self.row(e))
             .collect()
+    }
+
+    /// Why the account behind `key` cannot take `model` though it works.
+    pub(crate) fn refusal(&self, key: &str, model: &crate::types::ModelRef) -> Option<crate::types::Refusal> {
+        self.state.lock().unwrap().entries.iter().find(|entry| entry.key == key).and_then(|entry| crate::types::Refusal::of_models(&entry.models, model))
     }
 
     pub(crate) fn details(&self) -> Vec<crate::types::AccountDetails> {
@@ -728,4 +733,17 @@ fn query_value(url: &str, key: &str) -> Option<String> {
         let (k, v) = kv.split_once('=')?;
         (k == key).then(|| v.to_owned())
     })
+}
+
+#[cfg(test)]
+impl ChatGptAccounts {
+    /// A working account with one model, for tests; returns its key.
+    pub(crate) fn seed(&self, model: Model) -> String {
+        let key = "chatgpt".to_owned();
+        let mut entry = entry(&self.file, key.clone(), Some("chatgpt@example.test".into()));
+        entry.models = vec![model];
+        entry.status = AccountStatus::Work;
+        self.state.lock().unwrap().entries.push(entry);
+        key
+    }
 }

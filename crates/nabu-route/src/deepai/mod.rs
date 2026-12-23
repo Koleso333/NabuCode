@@ -6,7 +6,7 @@ use crate::{
     models::Route,
 };
 use futures_util::future::join_all;
-use crate::types::{Account, AccountStatus, Credits, Event, Model, ModelRef, Provider};
+use crate::types::{Account, AccountStatus, Credits, Event, Model, ModelRef, Provider, Refusal};
 use ncore::{
     GenerateOptions,
     core::{
@@ -21,7 +21,7 @@ use ncore_deepaiacc::{
 use ncore_tokio::HyperTransport;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 #[cfg(test)]
@@ -44,7 +44,21 @@ struct Entry {
     account_id: String,
     plugin: Arc<DeepAIAcc>,
     report: check::Report,
-    blocked: HashSet<String>,
+    /// Models the provider refused on this account, with its words.
+    blocked: HashMap<String, String>,
+}
+
+impl Entry {
+    /// Why a working account cannot take `model`, if it can't.
+    fn refusal(&self, model: &ModelRef) -> Option<Refusal> {
+        if let Some(message) = self.blocked.get(&model.model_id) {
+            return Some(Refusal::Limit { message: message.clone() });
+        }
+        Refusal::of_models(&self.report.models, model).or_else(|| {
+            let free = self.report.free.contains(&model.model_id);
+            (!free && !self.report.paid).then_some(Refusal::NoCredits)
+        })
+    }
 }
 
 #[derive(Default)]
@@ -120,6 +134,11 @@ impl DeepAIAccounts {
             .iter()
             .map(|entry| self.row(entry))
             .collect()
+    }
+
+    /// Why the account behind `key` cannot take `model` though it works.
+    pub(crate) fn refusal(&self, key: &str, model: &crate::types::ModelRef) -> Option<crate::types::Refusal> {
+        self.state.lock().unwrap().entries.iter().find(|entry| entry.key == key).and_then(|entry| entry.refusal(model))
     }
 
     pub(crate) fn details(&self) -> Vec<crate::types::AccountDetails> {
@@ -450,13 +469,7 @@ impl DeepAIAccounts {
                     entry.report.status,
                     AccountStatus::Work | AccountStatus::Checking
                 )
-                && !entry.blocked.contains(&model.model_id)
-                && entry
-                    .report
-                    .models
-                    .iter()
-                    .any(|known| known.id == model.model_id)
-                && (entry.report.free.contains(&model.model_id) || entry.report.paid)
+                && entry.refusal(model).is_none()
         };
         let previous = state.sessions.get(session).and_then(|key| {
             state
@@ -558,7 +571,7 @@ impl DeepAIAccounts {
             if !entry.report.models.iter().any(|known| known.id == model) {
                 return false;
             }
-            entry.blocked.insert(model.into());
+            entry.blocked.insert(model.into(), error.message.clone());
             mark_blocked(entry);
             state.sessions.retain(|_, account| account != key);
         }
@@ -639,7 +652,7 @@ fn entry(
             tier: Some(tier(saved.is_pro).into()),
             ..Default::default()
         },
-        blocked: HashSet::new(),
+        blocked: HashMap::new(),
     })
 }
 
@@ -690,7 +703,7 @@ fn mark_blocked(entry: &mut Entry) {
     if entry.report.enabled
         && !entry.report.models.is_empty()
         && entry.report.models.iter().all(|model| {
-            entry.blocked.contains(&model.id)
+            entry.blocked.contains_key(&model.id)
                 || (!entry.report.paid && !entry.report.free.contains(&model.id))
         })
     {
@@ -723,4 +736,4 @@ fn session_ids(session: &str, account: &str, model: &str) -> Result<Session, Str
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

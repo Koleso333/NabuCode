@@ -308,10 +308,11 @@ export function toMessage(entry: MessageWithParts): Message {
 
 function messageInfo(info: WireMessage): Omit<Message, "parts"> {
   if (info.role === "user") return { id: info.id, role: "user", pending: false, created: info.time.created, sent: info.model };
-  const error = info.error && (info.error.name === "MessageAbortedError" ? { kind: "aborted" as const } : { kind: "failed" as const, message: info.error.data.message });
+  const error = info.error && (info.error.name === "MessageAbortedError" ? { kind: "aborted" as const } : { kind: "failed" as const, message: info.error.data.message, provider: info.providerID, details: info.error.data.details });
   return {
     id: info.id, role: "assistant", created: info.time.created, completed: info.time.completed,
     model: modelName(info) ?? info.modelID, error, usage: usageOf(info),
+    output: info.tokens.output + info.tokens.reasoning || undefined,
   };
 }
 

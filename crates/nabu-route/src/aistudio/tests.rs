@@ -177,3 +177,16 @@ fn free_priority_routes_to_a_free_account_first() {
     assert_eq!(first, Some(pro));
     assert_eq!(preferred, Some(free));
 }
+
+#[test]
+fn a_waiting_account_repeats_what_the_site_said() {
+    let mut entry = entry(&Default::default(), Path::new(""), "key".into(), None, &SavedAccount { profile: "p".into() });
+    let model = ModelRef { provider_id: ID.into(), model_id: "gemini-3.8-pro".into(), variant: None, fast: false };
+    let words = |entry: &Entry| match entry.waiting(&model, "The request limit is reached", 0) {
+        Refusal::Limit { message } => message,
+        other => panic!("{other:?}"),
+    };
+    assert!(words(&entry).starts_with("The request limit is reached (next try after 1970"));
+    entry.refused.insert(model.model_id.clone(), "You've reached your usage limit".into());
+    assert!(words(&entry).starts_with("You've reached your usage limit (next try after 1970"));
+}

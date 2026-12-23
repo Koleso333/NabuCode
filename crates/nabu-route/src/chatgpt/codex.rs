@@ -1,4 +1,6 @@
 use super::*;
+use futures_util::StreamExt;
+use ncore::core::ProviderError;
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, Instant, sleep_until};
@@ -11,6 +13,18 @@ fn eligible(plan: Option<&str>) -> bool {
         plan.unwrap_or_default().to_ascii_lowercase().as_str(),
         "plus" | "pro" | "prolite" | "pro_lite" | "team" | "business" | "enterprise" | "edu"
     )
+}
+
+/// What a refusal says; the response stays whole.
+pub(crate) async fn refusal_words(response: ncore::HttpResponse) -> (ncore::HttpResponse, String) {
+    let ncore::HttpResponse { status, headers, mut body } = response;
+    let mut raw = Vec::new();
+    while let Some(Ok(chunk)) = body.next().await {
+        raw.extend_from_slice(&chunk);
+    }
+    let words = ProviderError::parse(ncore::core::Format::OpenAiResponses, Some(status), raw.clone().into()).message;
+    let body = Box::pin(futures_util::stream::once(async move { Ok(raw.into()) }));
+    (ncore::HttpResponse { status, headers, body }, words)
 }
 
 fn usage_member(e: &Entry) -> bool {
@@ -164,7 +178,8 @@ impl crate::Router {
             if response.status != 429 {
                 return Ok((key, response, attempts));
             }
-            accounts.limited(&key, "Codex rate limit");
+            let (response, words) = refusal_words(response).await;
+            accounts.limited(&key, &words);
             tried.insert(key.clone());
             previous = Some((key, response, attempts));
         }

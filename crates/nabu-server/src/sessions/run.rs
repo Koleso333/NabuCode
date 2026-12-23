@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use nabu_protocol::{
-    AssistantMessage, CacheTokens, Completed, ContextParts, ErrorData, Event, FilePart, Message, MessageError,
-    MessageWithParts, ModelRef, Part, RetryPart, SessionStatus, Span, TextPart, Tokens, ToolPart, ToolState,
+    AssistantMessage, CacheTokens, Completed, ContextParts, Event, FilePart, Message, MessageError,
+    MessageWithParts, ModelRef, Part, RefusedAccount, RetryPart, SessionStatus, Span, TextPart, Tokens, ToolPart, ToolState,
     UserMessage,
 };
 use nabu_route::ir::{
@@ -21,6 +21,7 @@ use nabu_route::{
 use serde_json::Value;
 
 use super::store::{base64_of, local_path};
+use super::failure::{self, error_of};
 use super::{Interrupt, Sessions, Spawner, compact, id};
 use nabu_route::{retry_delay, needs_portable_history, preserves_reasoning};
 use crate::prompt;
@@ -72,9 +73,7 @@ pub async fn reply(
                 stop
             }
             Err(error) => {
-                if nabu_route::keep_failover_error(&user.model.provider_id) {
-                    failover_error = Some(error);
-                }
+                failover_error = Some(error);
                 continue;
             }
         };
@@ -107,6 +106,7 @@ pub async fn reply(
             break RunStop::Cancelled;
         }
     };
+    turn.attempts = retries + 1;
     turn.end(stop);
     sessions
         .models
@@ -217,11 +217,22 @@ async fn run(
     ));
     let agent = sessions.models.agent(&route, toolbox, hook.clone(), portable_history);
     let mut events = agent.run(request, cancel);
-    while let Some(event) = events.next().await {
-        let LoopEvent::Done(mut out) = event else {
-            turn.event(event);
-            continue;
-        };
+    turn.forget_empty();
+    turn.started = id::now();
+    let (done, account) = sessions
+        .models
+        .watch_account(async {
+            while let Some(event) = events.next().await {
+                match event {
+                    LoopEvent::Done(out) => return Some(out),
+                    event => turn.event(event),
+                }
+            }
+            None
+        })
+        .await;
+    turn.account = account.or_else(|| route.account.clone());
+    if let Some(mut out) = done {
         if let Some(error) = sessions.models.failover(&target, &route, &mut out.stop, turn.message.is_some()) {
             drop(events);
             if turn.message.is_some() {
@@ -532,10 +543,20 @@ struct Turn<'a> {
     parent_id: String,
     last_id: String,
     text: Option<(TextPart, bool)>,
+    /// Signed blocks without text, kept back until the step shows something: a reply cut before that is sent again.
+    held: Vec<(TextPart, bool)>,
     tool: Option<ToolPart>,
     tools: Vec<ToolPart>,
     /// The message showing retries of the current step; closed once a step goes through or the turn ends.
     retry: Option<(AssistantMessage, RetryPart)>,
+    /// The key of the account the last request went through.
+    account: Option<String>,
+    /// The current step has visible text.
+    replied: bool,
+    /// When the current request went.
+    started: u64,
+    /// Requests sent for the current step.
+    attempts: u32,
 }
 
 impl<'a> Turn<'a> {
@@ -548,9 +569,14 @@ impl<'a> Turn<'a> {
             parent_id: user.id.clone(),
             last_id: user.id.clone(),
             text: None,
+            held: Vec::new(),
             tool: None,
             tools: Vec::new(),
             retry: None,
+            account: None,
+            replied: false,
+            started: id::now(),
+            attempts: 1,
         }
     }
 
@@ -609,7 +635,17 @@ impl<'a> Turn<'a> {
         self.close_retry();
         let message = self.open_message();
         self.message = Some(message);
+        for (mut part, reasoning) in std::mem::take(&mut self.held) {
+            part.message_id = self.last_id.clone();
+            self.sessions.put_part(self.directory, text_part(part, reasoning));
+        }
         self.last_id.clone()
+    }
+
+    /// Drops what an attempt left without showing anything.
+    fn forget_empty(&mut self) {
+        self.text = None;
+        self.held.clear();
     }
 
     fn open_message(&mut self) -> AssistantMessage {
@@ -689,7 +725,7 @@ impl<'a> Turn<'a> {
         let body = TextPart {
             id: id::ascending("prt"),
             session_id: self.user.session_id.clone(),
-            message_id: self.message_id(),
+            message_id: String::new(),
             text: String::new(),
             time: Some(Span {
                 start: id::now(),
@@ -702,12 +738,18 @@ impl<'a> Turn<'a> {
     }
 
     fn append(&mut self, text: String) {
+        if text.is_empty() {
+            return;
+        }
         if self.text.is_none() {
             self.open_text(false);
         }
+        let message_id = self.message_id();
         let (part, reasoning) = self.text.as_mut().expect("opened");
         // Shown and saved only once there is text: empty parts break step grouping
-        if part.text.is_empty() && !text.is_empty() {
+        if part.text.is_empty() {
+            part.message_id = message_id;
+            self.replied |= !*reasoning;
             self.sessions
                 .put_part(self.directory, text_part(part.clone(), *reasoning));
         }
@@ -730,6 +772,11 @@ impl<'a> Turn<'a> {
             if let Some(time) = part.time.as_mut() {
                 time.end = Some(id::now());
             }
+            if self.message.is_none() {
+                self.held.push((part, reasoning));
+                return;
+            }
+            part.message_id = self.message_id();
             self.sessions
                 .put_part(self.directory, text_part(part, reasoning));
         }
@@ -806,6 +853,7 @@ impl<'a> Turn<'a> {
     }
 
     fn tool_end(&mut self, result: &ToolResult) {
+        self.started = id::now();
         let Some(part) = self.tools.iter_mut().find(|t| t.call_id == result.call_id) else {
             return;
         };
@@ -851,11 +899,19 @@ impl<'a> Turn<'a> {
     }
 
     fn step_end(&mut self, usage: &Usage, stop: Option<StopReason>) {
+        let filtered = stop == Some(StopReason::ContentFilter) || (stop == Some(StopReason::Refusal) && !self.replied);
+        self.close_text();
+        if filtered || !self.held.is_empty() {
+            self.message_id();
+        }
         if let Some(message) = self.message.as_mut() {
             message.tokens = tokens(usage);
             message.finish = stop.map(finish_of);
         }
-        self.finish(None);
+        let error = filtered.then(|| self.traced(failure::filtered()));
+        self.finish(error);
+        self.replied = false;
+        self.started = id::now();
         self.sessions
             .models
             .refresh_quota(&self.user.model.provider_id, AFTER_STEP_GAP);
@@ -876,13 +932,8 @@ impl<'a> Turn<'a> {
         let error = match stop {
             RunStop::Finished(_) | RunStop::ToolCalls(_) => return self.finish(None),
             RunStop::Cancelled => error_of(Error::Cancelled),
-            RunStop::Failed(e) => error_of(e),
-            RunStop::MaxSteps => MessageError {
-                name: "UnknownError".into(),
-                data: ErrorData {
-                    message: "Stopped: the step limit was reached".into(),
-                },
-            },
+            RunStop::Failed(e) => self.failed(e),
+            RunStop::MaxSteps => failure::plain("UnknownError", "Stopped: the step limit was reached"),
         };
         // A turn that failed while retrying keeps its error on the retry row
         if self.message.is_none() {
@@ -890,6 +941,32 @@ impl<'a> Turn<'a> {
         }
         self.message_id();
         self.finish(Some(error));
+    }
+
+    fn failed(&self, error: Error) -> MessageError {
+        let refused: Vec<RefusedAccount> = self.sessions.models.refusals(&(&self.user.model).convert()).convert();
+        match error {
+            Error::Config(message) if !refused.is_empty() => failure::no_account(&message, refused),
+            error => {
+                let mut error = self.traced(error_of(error));
+                // One account's refusal is the error itself
+                if let Some(details) = error.data.details.as_mut().filter(|_| refused.len() > 1) {
+                    details.accounts = refused;
+                }
+                error
+            }
+        }
+    }
+
+    /// Adds what only the turn knows: the account, the attempts and how long the request ran.
+    fn traced(&self, mut error: MessageError) -> MessageError {
+        if let Some(details) = error.data.details.as_mut() {
+            let models = &self.sessions.models;
+            details.account = self.account.as_deref().and_then(|key| models.account_name(&self.user.model.provider_id, key));
+            details.attempts = (self.attempts > 1).then_some(self.attempts);
+            details.elapsed = Some(id::now().saturating_sub(self.started));
+        }
+        error
     }
 
     fn finish(&mut self, error: Option<MessageError>) {
@@ -965,19 +1042,6 @@ fn finish_of(stop: StopReason) -> String {
         _ => "other",
     }
     .into()
-}
-
-fn error_of(error: Error) -> MessageError {
-    let (name, message) = match error {
-        Error::Cancelled => ("MessageAbortedError", "Aborted".to_owned()),
-        Error::Provider(e) => ("APIError", e.message),
-        Error::Config(m) => ("UnknownError", m),
-        other => ("UnknownError", other.to_string()),
-    };
-    MessageError {
-        name: name.into(),
-        data: ErrorData { message },
-    }
 }
 
 #[cfg(test)]
@@ -1546,6 +1610,62 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    #[tokio::test]
+    async fn a_failed_turn_keeps_the_details_and_a_filtered_step_is_an_error() {
+        let root = std::env::temp_dir().join(format!("nabu-failure-{}", id::ascending("t")));
+        std::fs::create_dir_all(&root).unwrap();
+        let (events, _received) = broadcast::channel(64);
+        let sessions = sessions_over(&root, Arc::new(CutMock::default()), events).await;
+        let session = sessions.create(root.to_string_lossy().into_owned(), false, None, None).unwrap();
+        let user = UserMessage {
+            id: id::ascending("msg"),
+            session_id: session.id.clone(),
+            time: nabu_protocol::Created { created: id::now() },
+            agent: "build".into(),
+            model: ModelRef { provider_id: "custom".into(), model_id: "m".into(), variant: None, fast: false },
+        };
+        let directory = root.to_string_lossy().into_owned();
+        let mut turn = Turn::new(&sessions, &directory, &user);
+        turn.step_end(&Usage::default(), Some(StopReason::ContentFilter));
+        turn.attempts = 7;
+        let mut cut = TransportError::cut("stream ended before the response was complete");
+        cut.last = Some(b"data: {}\n\n"[..].into());
+        turn.end(RunStop::Failed(Error::Transport(cut)));
+
+        let details: Vec<_> = sessions.messages(&session.id).unwrap().into_iter().map(|m| {
+            let Message::Assistant(info) = m.info else { panic!("an answer") };
+            info.error.unwrap().data.details.unwrap()
+        }).collect();
+        let [filtered, cut] = details.as_slice() else { panic!("two messages") };
+        assert_eq!((filtered.reason, filtered.attempts), (nabu_protocol::ErrorReason::Blocked, None));
+        assert_eq!((cut.reason, cut.attempts, cut.body.as_deref()), (nabu_protocol::ErrorReason::Cut, Some(7), Some("{}")));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_request_no_account_takes_tells_why() {
+        let root = std::env::temp_dir().join(format!("nabu-refused-{}", id::ascending("t")));
+        std::fs::create_dir_all(&root).unwrap();
+        let (events, _received) = broadcast::channel(64);
+        let sessions = sessions_over(&root, Arc::new(CutMock::default()), events).await;
+        let user = |model: &str| UserMessage {
+            id: id::ascending("msg"),
+            session_id: "ses_none".into(),
+            time: nabu_protocol::Created { created: id::now() },
+            agent: "build".into(),
+            model: ModelRef { provider_id: "agentrouter".into(), model_id: model.into(), variant: None, fast: false },
+        };
+        let failed = |user: &UserMessage| Turn::new(&sessions, "", user).failed(Error::Config("No key".into())).data.details;
+
+        let details = failed(&user("missing")).unwrap();
+        assert_eq!(details.reason, nabu_protocol::ErrorReason::NoAccount);
+        assert!(matches!(details.accounts.as_slice(), [account] if account.why == nabu_protocol::Refusal::NoModel && !account.name.is_empty()));
+        let json = serde_json::to_value(&details).unwrap();
+        assert_eq!((&json["reason"], &json["accounts"][0]["why"]), (&json!("noAccount"), &json!("noModel")));
+        assert!(failed(&user("gpt-6.1-sol")).is_none(), "an account could take it, so the accounts are not the reason");
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn test5_plays_its_reply_through_the_turn() {
         let root = std::env::temp_dir().join(format!("nabu-test5-{}", id::ascending("t")));
@@ -1645,9 +1765,10 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// The first reply stops halfway and never ends; the next one answers.
+    /// The first reply stops halfway and never ends, or breaks off with `breaks`; the next one answers.
     #[derive(Default)]
     struct CutMock {
+        breaks: Vec<Value>,
         inputs: Mutex<Vec<Value>>,
     }
 
@@ -1669,7 +1790,9 @@ mod tests {
                     inputs.push(request["input"].clone());
                     inputs.len() == 1
                 };
-                let body = if first {
+                let body = if first && !self.breaks.is_empty() {
+                    once(router_events(self.breaks.clone())) as _
+                } else if first {
                     let half = router_events([
                         json!({"type":"response.content_part.added"}),
                         json!({"type":"response.output_text.delta","delta":"Half a rep"}),
@@ -1687,6 +1810,86 @@ mod tests {
                 Ok(HttpResponse { status: 200, headers: Vec::new(), body })
             })
         }
+    }
+
+    /// The session after a reply that broke off with `breaks`, and how many requests it took.
+    async fn after_break(breaks: Vec<Value>) -> (Vec<MessageWithParts>, usize) {
+        let root = std::env::temp_dir().join(format!("nabu-break-{}", id::ascending("t")));
+        std::fs::create_dir_all(&root).unwrap();
+        let (events, _received) = broadcast::channel(256);
+        let mock = Arc::new(CutMock { breaks, ..CutMock::default() });
+        let sessions = sessions_over(&root, mock.clone(), events).await;
+        let session = sessions.create(root.to_string_lossy().into_owned(), false, None, None).unwrap();
+        let user = UserMessage {
+            id: id::ascending("msg"),
+            session_id: session.id.clone(),
+            time: nabu_protocol::Created { created: id::now() },
+            agent: "build".into(),
+            model: ModelRef { provider_id: "agentrouter".into(), model_id: "gpt-6.1-sol".into(), variant: None, fast: false },
+        };
+        let directory = root.to_string_lossy().into_owned();
+        let text = TextPart {
+            id: id::ascending("prt"), session_id: session.id.clone(), message_id: user.id.clone(),
+            text: "Hi".into(), time: None, sig: None, synthetic: false,
+        };
+        sessions.add_message(&directory, MessageWithParts { info: Message::User(user.clone()), parts: vec![Part::Text(text)] });
+        reply(&sessions, &directory, &user, Arc::default(), Arc::new(Interrupt::default())).await;
+        let history = sessions.messages(&session.id).unwrap().split_off(1);
+        std::fs::remove_dir_all(root).ok();
+        let sent = mock.inputs.lock().unwrap().len();
+        (history, sent)
+    }
+
+    #[tokio::test]
+    async fn a_reply_cut_before_any_text_is_sent_again() {
+        let opened = json!({"type":"response.content_part.added"});
+        let (history, sent) = after_break(vec![opened.clone()]).await;
+        assert_eq!(sent, 2);
+        let [retry, answer] = history.as_slice() else { panic!("a retry and an answer, got {}", history.len()) };
+        assert!(matches!(retry.parts.as_slice(), [Part::Retry(part)] if part.attempt == 1 && part.next.is_none()));
+        assert!(matches!(answer.parts.as_slice(), [Part::Text(part)] if part.text == "Sure" && part.message_id == answer.info.id()));
+        assert!(history.iter().all(|m| matches!(&m.info, Message::Assistant(info) if info.error.is_none())));
+
+        let (history, sent) = after_break(vec![opened, json!({"type":"response.output_text.delta","delta":"Half"})]).await;
+        assert_eq!((sent, history.len()), (1, 1), "a started reply stays as it is");
+        assert!(matches!(&history[0].info, Message::Assistant(info) if info.error.is_some()));
+    }
+
+    #[tokio::test]
+    async fn signed_blocks_without_text_wait_for_the_reply() {
+        let root = std::env::temp_dir().join(format!("nabu-held-{}", id::ascending("t")));
+        std::fs::create_dir_all(&root).unwrap();
+        let (events, _received) = broadcast::channel(64);
+        let sessions = sessions_over(&root, Arc::new(CutMock::default()), events).await;
+        let session = sessions.create(root.to_string_lossy().into_owned(), false, None, None).unwrap();
+        let user = UserMessage {
+            id: id::ascending("msg"),
+            session_id: session.id.clone(),
+            time: nabu_protocol::Created { created: id::now() },
+            agent: "build".into(),
+            model: ModelRef { provider_id: "custom".into(), model_id: "m".into(), variant: None, fast: false },
+        };
+        let directory = root.to_string_lossy().into_owned();
+        let mut turn = Turn::new(&sessions, &directory, &user);
+        let sign = |turn: &mut Turn<'_>| {
+            turn.open_text(true);
+            turn.sign(Some(json!("sig")));
+            turn.close_text();
+        };
+        sign(&mut turn);
+        assert!(turn.message.is_none());
+        turn.forget_empty();
+        sign(&mut turn);
+        turn.append("Sure".into());
+        turn.step_end(&Usage::default(), Some(StopReason::EndTurn));
+        sign(&mut turn);
+        turn.step_end(&Usage::default(), Some(StopReason::EndTurn));
+
+        let history = sessions.messages(&session.id).unwrap();
+        let [answer, silent] = history.as_slice() else { panic!("two steps, got {}", history.len()) };
+        assert!(matches!(answer.parts.as_slice(), [Part::Reasoning(a), Part::Text(b)] if a.message_id == b.message_id && !a.message_id.is_empty()));
+        assert!(matches!(silent.parts.as_slice(), [Part::Reasoning(a)] if a.message_id == silent.info.id()));
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[tokio::test]

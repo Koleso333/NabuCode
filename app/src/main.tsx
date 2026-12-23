@@ -48,6 +48,7 @@ import { error, setError, showFailure } from "./errors";
 import { TerminalPanel } from "./terminal-panel";
 import { panelMode, PanelHeader, PanelOffline, panelOffline, panelSession, startPanel } from "./panel";
 import { BrowserPanel } from "./browser-panel";
+import { createPanelShare, edgeInk, panelStyle } from "./panel-motion";
 import { ensureBrowser } from "./browsers";
 import { ComposerField, type FieldControl } from "./composer-field";
 import { hasContent, marksOf, piecesOf, plainText, type Piece } from "./marks";
@@ -197,11 +198,10 @@ function App() {
   const [draft, setDraft] = createSignal<Piece[]>([]);
   const [attachments, setAttachments] = createSignal<Attachment[]>([]);
   const [dragging, setDragging] = createSignal(false);
-  const [targetHeight, setFieldHeight] = createSignal(39);
-  const fieldHeight = createSpring(targetHeight, .24);
+  const [textHeight, setTextHeight] = createSignal(21);
+  const fieldHeight = createSpring(() => 18 + textHeight(), .24);
   if (demoMode) demo().projects.slice(0, 2).forEach(item => revealProject(item.path));
   let localSession = 0;
-  let mirror!: HTMLDivElement;
   let composerField!: FieldControl;
   let filePicker!: HTMLInputElement;
   let composerScroll: ScrollbarControl | undefined;
@@ -210,32 +210,41 @@ function App() {
   const appWindow = "__TAURI_INTERNALS__" in window ? getCurrentWindow() : null;
   const filesShown = () => !!filesTab() && !settingsOpen() && !demoMode && !!activeProject().path;
   const browserShown = () => browserOpen() && !!chatId() && !settingsOpen() && !demoMode;
+  const wantedBrowser = () => Math.max(360, preferences.browserWidth);
+  const wantedFiles = () => Math.max(300, Math.min(640, preferences.filesWidth));
+  // While a panel moves, everything beside it is laid out for the part of it that stands there now
+  const filesShare = createPanelShare(filesShown, wantedFiles, .24);
+  const browserShare = createPanelShare(browserShown, wantedBrowser, .24);
   const limit = createMemo(() => {
-    const reserve = filesShown() && browserShown() ? 540 : 450;
-    return Math.max(244, Math.min(480, windowSize().width - reserve));
+    const reserve = 450 + 90 * filesShare() * browserShare();
+    return Math.round(Math.max(244, Math.min(480, windowSize().width - reserve)));
   });
   const sidebarWidth = createMemo(() => Math.min(limit(), Math.max(244, preferredSidebar())));
-  const visibleSidebar = createMemo(() => sidebarOpen() ? sidebarWidth() : 0);
-  const panelRoom = createMemo(() => {
+  const sidebarShare = createPanelShare(sidebarOpen, sidebarWidth, .2);
+  const visibleSidebar = createMemo(() => Math.round(sidebarWidth() * sidebarShare()));
+  // The panels on the right, each open by its share, squeezed when the chat has no room left
+  const rightPanels = (filesPart: number, browserPart: number) => {
     const available = windowSize().width - visibleSidebar();
-    const minimum = (filesShown() ? 160 : 0) + (browserShown() ? 180 : 0);
-    return Math.max(0, available - 420, Math.min(minimum, available - 300));
-  });
-  const wantedBrowser = () => browserShown() ? Math.max(360, preferences.browserWidth) : 0;
-  const wantedFiles = () => filesShown() ? Math.max(300, Math.min(640, preferences.filesWidth)) : 0;
-  const panelScale = createMemo(() => Math.min(1, panelRoom() / Math.max(1, wantedBrowser() + wantedFiles())));
-  const visibleBrowser = createMemo(() => {
-    const width = Math.round(wantedBrowser() * panelScale());
-    if (!filesShown() || !browserShown()) return width;
-    return Math.min(panelRoom() - 120, Math.max(120, width));
-  });
-  const visibleFiles = createMemo(() => panelScale() < 1 ? panelRoom() - visibleBrowser() : wantedFiles());
-  const fitBrowser = (width: number) => Math.round(Math.max(360, Math.min(width, panelRoom() - visibleFiles())));
-  const fitFiles = (width: number) => Math.round(Math.max(300, Math.min(width, 640, panelRoom() - visibleBrowser())));
+    const minimum = 160 * filesPart + 180 * browserPart;
+    const room = Math.max(0, available - 420, Math.min(minimum, available - 300));
+    const wanted = { files: wantedFiles() * filesPart, browser: wantedBrowser() * browserPart };
+    const scale = Math.min(1, room / Math.max(1, wanted.files + wanted.browser));
+    const least = 120 * filesPart * browserPart;
+    const browser = Math.min(room - least, Math.max(least, wanted.browser * scale));
+    return { room, browser, files: scale < 1 ? room - browser : wanted.files };
+  };
+  const panels = createMemo(() => rightPanels(filesShare(), browserShare()));
+  const visibleBrowser = () => Math.round(panels().browser);
+  const visibleFiles = () => Math.round(panels().files + panels().browser) - visibleBrowser();
+  // The size a moving panel is drawn at: its own once it is fully open
+  const openFiles = createMemo(() => rightPanels(1, browserShare()));
+  const openBrowser = createMemo(() => rightPanels(filesShare(), 1));
+  const filesWidth = () => Math.round(openFiles().files + openFiles().browser) - Math.round(openFiles().browser);
+  const browserWidth = () => Math.round(openBrowser().browser);
+  const fitBrowser = (width: number) => Math.round(Math.max(360, Math.min(width, panels().room - visibleFiles())));
+  const fitFiles = (width: number) => Math.round(Math.max(300, Math.min(width, 640, panels().room - visibleBrowser())));
   const workspaceWidth = createMemo(() => windowSize().width - visibleSidebar() - visibleFiles() - visibleBrowser());
   const composerWidth = createMemo(() => Math.min(706, workspaceWidth() - (panelMode || workspaceWidth() < 560 ? 24 : 50)));
-  const composerLeft = createMemo(() => Math.floor((workspaceWidth() - composerWidth()) / 2));
-  const composerRight = createMemo(() => workspaceWidth() - composerWidth() - composerLeft());
   const projectChoices = createMemo(() => demoMode
     ? [...demo().projectChoices, ...addedProjects().filter(item => !demo().projectChoices.some(project => project.path === item.path))]
     : serverProjects());
@@ -275,7 +284,16 @@ function App() {
   // The chat keeps at least 220px under the title bar
   const fitTerminal = (height: number) => Math.round(Math.max(120, Math.min(height, windowSize().height - barHeight + 1 - (attachments().length ? 284 : 220))));
   const terminalHeight = createMemo(() => fitTerminal(preferences.terminalHeight));
-  function roomHeight() { return windowSize().height - barHeight + 1 - (terminalShown() ? terminalHeight() : 0); }
+  const terminalShare = createPanelShare(terminalShown, terminalHeight, .2);
+  const visibleTerminal = createMemo(() => Math.round(terminalHeight() * terminalShare()));
+  function roomHeight() { return windowSize().height - barHeight + 1 - visibleTerminal(); }
+  const sidebarEdge = createMemo(() => edgeInk(sidebarWidth() * sidebarShare()));
+  // The line over the terminal takes a pixel of its own
+  const overTerminal = () => visibleTerminal() && visibleTerminal() + 1;
+  // A panel on its way out keeps showing what it had
+  const panelFolder = createMemo<string>(last => activeProject().path || last, "");
+  const panelFilesTab = createMemo<FilesTab>(last => filesTab() ?? last, "files");
+  const panelChat = createMemo<string | null>(last => chatId() ?? last, null);
   // A chat switched to or created with the panel open gets a tab, as opening the panel would give
   createEffect(on(chatId, id => { if (id && browserShown()) openFirstBrowserTab(id); }));
   createEffect(on(() => activeProject().path, path => {
@@ -286,16 +304,13 @@ function App() {
       if (terminalShown() && activeProject().path === path && !terminalsOf(path).length) newTerminal();
     }).catch(() => {});
   }));
-  function resizeField() {
-    if (!mirror?.isConnected || !workspace) return;
-    const measured = mirror.getBoundingClientRect().height;
-    const space = workspace.clientHeight - (attachments().length ? 206 : 95) - queueHeight();
-    const available = session() ? workspace.clientHeight / 2 : workspace.clientHeight / 2 + 28 - (workspaceWidth() <= 490 ? 68 : 40);
+  // Up to 15 whole lines, fewer in a low window; the text past them scrolls
+  const maxTextHeight = createMemo(() => {
+    const space = roomHeight() - (attachments().length ? 206 : 95) - queueHeight();
+    const available = session() ? roomHeight() / 2 : roomHeight() / 2 + 28 - (workspaceWidth() <= 490 ? 68 : 40);
     const lines = Math.floor((Math.min(space, available) - 18) / 21);
-    setFieldHeight(18 + Math.max(21, Math.min(measured, lines * 21)));
-    requestAnimationFrame(() => composerScroll?.update());
-  }
-  createEffect(() => { draft(); session(); attachments(); composerWidth(); roomHeight(); settingsOpen(); queueHeight(); requestAnimationFrame(resizeField); });
+    return 21 * Math.max(1, Math.min(15, lines));
+  });
 
   function newSession(target?: Project) {
     closeSettings();
@@ -781,14 +796,14 @@ function App() {
   const withoutProject = (): Choice => ({ key: "", label: tr().composer.noProject, icon: "grid/folder", picked: !activeProject().path, onPick: () => chooseProject(null) });
   const branchList = (): Choice[] => branches().map(name => ({ key: name, label: name, icon: "grid/branch", picked: name === activeProject().branch, onPick: () => void chooseBranch(name) }));
 
-  return <div class="app-shell" style={{ "--height-bar": `${barHeight}px`, "--sidebar-width": `${visibleSidebar()}px`, "--sidebar-content-width": `${sidebarWidth()}px` }}>
+  return <div class="app-shell" style={{ "--height-bar": `${barHeight}px`, "--sidebar-content-width": `${sidebarWidth()}px` }}>
     <Show when={!panelMode} fallback={<PanelHeader intro={!session()} onNewChat={() => newSession()} />}>
       <TitleBar title={viewTitle() || tr().window.newChat} inChat={!!session()} sidebarOpen={sidebarOpen()} covered={newProjectOpen() || !!renaming()} trafficOff={!!proxySettings()?.blocked}
         maximized={maximized()} window={appWindow} tools={tools()} onSidebar={() => setSidebarOpen(!sidebarOpen())} onNewChat={() => newSession()} />
     </Show>
 
     <Show when={!panelMode}>
-    <aside class="sidebar" classList={{ collapsed: !sidebarOpen() }}>
+    <aside class="sidebar" classList={{ collapsed: !visibleSidebar() }} inert={!sidebarOpen()} style={panelStyle("left", sidebarShare(), visibleSidebar(), sidebarWidth())}>
       <Show when={!settingsOpen()} fallback={<SettingsNav tab={settingsTab()} onTab={setSettingsTab} onBack={closeSettings} />}>
         <Sidebar projects={sidebarProjects()} chatsOf={path => sessionsByProject().get(path) ?? []} recent={recentSessions()} openChat={session()?.id}
           onNewChat={newSession} onOpen={openSession} onAddProject={openNewProject} onMoveProject={moveProject}
@@ -796,17 +811,17 @@ function App() {
           onRenameChat={renameChat} onRemoveChat={removeChat} onSettings={openSettings} />
       </Show>
     </aside>
-    <Show when={sidebarOpen()}><div class="sidebar-resize" style={{ left: `${sidebarWidth() - 3}px` }} onPointerDown={startResize} /></Show>
+    <Show when={visibleSidebar() === sidebarWidth()}><div class="sidebar-resize" style={{ left: `${sidebarWidth() - 3}px` }} onPointerDown={startResize} /></Show>
     </Show>
 
-    <main ref={workspace} class="workspace panel-frame" classList={{ home: !session(), "compact-footer": !agentChat() && !panelMode && workspaceWidth() <= 490, "sidebar-open": sidebarOpen(), "files-open": filesShown(), "terminal-open": terminalShown() }}
-      style={{ left: `${visibleSidebar()}px`, right: `${visibleFiles() + visibleBrowser()}px`, bottom: terminalShown() ? `${terminalHeight()}px` : undefined, "--room": roomHeight() + "px", "--composer-left": `${composerLeft()}px`, "--composer-right": `${composerRight()}px`, "--composer-width": `${composerWidth()}px`, "--field-height": `${Math.round(fieldHeight()) + queueHeight()}px`, "--queue-height": `${queueHeight()}px`, "--dock-height": `${dockHeight()}px`, "--tray-height": attachments().length && !agentChat() ? "122px" : "0px" }}>
+    <main ref={workspace} class="workspace panel-frame" classList={{ home: !session(), "compact-footer": !agentChat() && !panelMode && workspaceWidth() <= 490, "sidebar-open": visibleSidebar() > 0, "files-open": visibleFiles() > 0, "terminal-open": visibleTerminal() > 0 }}
+      style={{ "--left-edge": sidebarEdge(), "--right-edge": edgeInk(panels().files), left: `${visibleSidebar()}px`, right: `${visibleFiles() + visibleBrowser()}px`, bottom: `${visibleTerminal()}px`, "border-radius": `${Math.min(10, visibleSidebar())}px ${Math.min(10, visibleFiles())}px 0 0`, "--composer-width": `${composerWidth()}px`, "--field-height": `${Math.round(fieldHeight()) + queueHeight()}px`, "--queue-height": `${queueHeight()}px`, "--dock-height": `${dockHeight()}px`, "--tray-height": attachments().length && !agentChat() ? "122px" : "0px" }}>
       <Show when={!settingsOpen()} fallback={<SettingsPanel tab={settingsTab()} directory={activeProject().path} />}>
       <Show when={!session()}><div class="watermark"><Show when={panelMode} fallback={<img src={`${import.meta.env.BASE_URL}watermark.png`} width="312" height="74" alt="" draggable={false} />}>
         <img class="watermark-ring" src={`${import.meta.env.BASE_URL}logo.png`} width="77" height="77" alt="" /></Show></div></Show>
       <Show when={viewedChat()} keyed>{id => <Timeline chatId={id} onOpen={openAgentChat} onBack={() => setAgentChat(null)} />}</Show>
       <Show when={viewedChat()}><div class="chat-fade" /></Show>
-      <Show when={pendingAsk()} keyed>{ask => <div class="question-anchor"><QuestionDock chatId={session()!.id} ask={ask} onHeight={setDockHeight} /></div>}</Show>
+      <Show when={pendingAsk()} keyed>{ask => <div class="question-anchor" style={{ "--room": `${roomHeight()}px` }}><QuestionDock chatId={session()!.id} ask={ask} onHeight={setDockHeight} /></div>}</Show>
       <div class="composer-area" inert={!!pendingAsk() || panelOffline()} classList={{ hidden: !!pendingAsk(), agent: !!agentChat() }}>
       <Show when={attachments().length && !agentChat()}><AttachmentTray files={attachments()} onRemove={removeAttachment}
         problem={attachmentProblem} /></Show>
@@ -825,6 +840,7 @@ function App() {
           <ComposerField value={agentChat() ? [] : draft()} disabled={!!agentChat()} label={tr().composer.message}
             placeholder={agentChat() ? tr().chat.agentLocked : tr().composer.placeholder} directory={activeProject().path}
             refused={commandRefused() && !commandsWork()} control={control => composerField = control} onScroll={control => composerScroll = control}
+            maxHeight={maxTextHeight()} onHeight={setTextHeight}
             onChange={pieces => { setDraft(pieces); setCommandRefused(false); requestAnimationFrame(() => composerScroll?.show()); }}
             onEnter={send} onPasteFiles={data => void addAttachments(readPasted(data))} />
         </div>
@@ -834,7 +850,6 @@ function App() {
           <span innerHTML={composerIcons.send} /><span innerHTML={composerIcons.stop} />
         </Press>
       </div>
-      <div ref={mirror} class="composer-mirror" aria-hidden="true">{plainText(draft())}{"\u200b"}</div>
       <Popup open={panel() === "model"} anchor={panelButton("model")} label={tr().composer.model(model().name)} width={300} maxHeight={452} onClose={closePanel}>
         <ModelPicker models={availableModels().filter(item => !isHidden(item))} selected={model()} onPick={item => { pickModel(chatId(), item); closePanel(); }}
           onManage={panelMode ? undefined : () => { openSettings(); setSettingsTab("models"); }} /></Popup>
@@ -878,12 +893,15 @@ function App() {
       <Show when={panelMode && panelOffline()}><PanelOffline /></Show>
       <Show when={openedDiff()}>{diff => <DiffView diff={diff()} directory={activeProject().path} onClose={() => setOpenedDiff(null)} />}</Show>
     </main>
-    <Show when={filesShown()}><FilePanel directory={activeProject().path} onOpenFolder={openProject} tab={filesTab()!} onTab={setFilesTab} width={visibleFiles()} right={visibleBrowser()}
-      bottom={terminalShown() ? terminalHeight() : 0} onWidth={width => setPreference("filesWidth", fitFiles(width))}
+    <Show when={filesShown() || filesShare()}><FilePanel directory={panelFolder()} onOpenFolder={openProject} tab={panelFilesTab()} onTab={setFilesTab} width={filesWidth()} right={visibleBrowser()}
+      bottom={overTerminal()} leaving={!filesShown()} motion={panelStyle("right", panels().files / openFiles().files, visibleFiles(), filesWidth())} onWidth={width => setPreference("filesWidth", fitFiles(width))}
       sessionId={session()?.id} messages={session() ? chats[session()!.id]?.messages : undefined} onExpand={setOpenedDiff} /></Show>
-    <Show when={browserShown()}><BrowserPanel session={chatId()} width={visibleBrowser()} bottom={terminalShown() ? terminalHeight() : 0}
+    <Show when={browserShown() || browserShare()}><BrowserPanel session={panelChat()} width={browserWidth()} visible={visibleBrowser()} edge={edgeInk(panels().browser)} bottom={overTerminal()}
+      leaving={!browserShown()} motion={panelStyle("right", panels().browser / openBrowser().browser, visibleBrowser(), browserWidth())}
       onWidth={width => setPreference("browserWidth", fitBrowser(width))} onHide={() => setBrowserOpen(false)} /></Show>
-    <Show when={terminalShown()}><TerminalPanel directory={activeProject().path} left={visibleSidebar()} height={terminalHeight()}
+    <Show when={terminalShown() || terminalShare()}><TerminalPanel directory={panelFolder()} left={visibleSidebar()} height={terminalHeight()} visible={visibleTerminal()}
+      edge={edgeInk(terminalHeight() * terminalShare())} sidebarEdge={sidebarEdge()}
+      leaving={!terminalShown()} motion={panelStyle("up", terminalShare(), visibleTerminal(), terminalHeight())}
       onHeight={height => setPreference("terminalHeight", fitTerminal(height))} onHide={() => setTerminalOpen(false)} /></Show>
     <NewProjectDialog open={newProjectOpen()} onClose={() => setNewProjectOpen(false)} onAdd={project => void addProject(project)} onError={setError} />
     <RenameProjectDialog project={renaming()} onClose={() => setRenaming(null)} onSave={saveProjectName} />

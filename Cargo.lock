@@ -1404,7 +1404,7 @@ dependencies = [
 
 [[package]]
 name = "nabu-protocol"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1412,7 +1412,7 @@ dependencies = [
 
 [[package]]
 name = "nabu-route"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "nabu-server"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1505,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-agentrouter-bp"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "bytes",
  "futures",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-aistudio"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1534,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-antigravity"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1551,7 +1551,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-chatgptsub"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1568,7 +1568,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-claudeaccchat"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1583,7 +1583,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-claudesub"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1609,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-deepaiacc"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1624,7 +1624,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-grokacc"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1671,7 +1671,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-workbuddyacc"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "ncore-zcodeacc"
-version = "0.1.4-beta.1"
+version = "0.1.4-beta.2"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",

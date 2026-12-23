@@ -1,5 +1,7 @@
 mod archive;
 mod compact;
+mod failure;
+pub(crate) use failure::redact;
 pub(crate) mod id;
 mod interrupt;
 mod marks;
@@ -977,7 +979,7 @@ fn finish_interrupted(doc: &mut Doc) {
             info.time.completed = Some(now);
             info.error = Some(nabu_protocol::MessageError {
                 name: "MessageAbortedError".into(),
-                data: nabu_protocol::ErrorData { message: "Aborted".into() },
+                data: nabu_protocol::ErrorData { message: "Aborted".into(), details: None },
             });
         }
         for part in &mut message.parts {
