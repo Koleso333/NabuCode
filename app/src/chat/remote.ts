@@ -5,7 +5,7 @@ import { showFailure } from "../errors";
 import { LostReply, ServerError, fileUrl, onConnected, onServerEvent, request, uploadFile } from "../server";
 import { iconOf, releaseAttachment } from "../attachments";
 import { markOf, piecesOf, plainText, promptParts, type Piece } from "../marks";
-import { appendPartText, chats, ensureChat, putMessage, putMessages, putPart, removeMessage, setChat, type Attachment, type Message, type Part } from "./model";
+import { appendPartText, chats, ensureChat, putMessage, putMessages, putPart, removeMessage, replaceMessages, setChat, type Attachment, type Message, type Part } from "./model";
 
 // Chats filled from the server: history by pages, then its events; the timeline reads the same store as the demo
 const pageSize = 30;
@@ -130,7 +130,8 @@ async function loadPage(id: string, before?: string, keepView?: () => () => void
       if (!before && versions.get(id) !== version) continue;
       const restore = keepView?.();
       batch(() => {
-        putMessages(id, messages);
+        if (before) putMessages(id, messages);
+        else replaceMessages(id, messages);
         setChat(id, { more: page.more, ready: true });
         const question = questions.get(id);
         if (question) showQuestion(question);
@@ -150,10 +151,17 @@ async function loadPage(id: string, before?: string, keepView?: () => () => void
   }
 }
 
+// While messages leave or come back, an older page must not take the place of the reading that shows it
+const rereads = new Map<string, Promise<void>>();
+function reread(id: string) {
+  const reading = loadPage(id).finally(() => { if (rereads.get(id) === reading) rereads.delete(id); });
+  rereads.set(id, reading);
+}
+
 const olderLoading = new Set<string>();
 export function loadOlder(id: string, keepView: () => () => void) {
   const first = chats[id]?.messages[0];
-  if (!chats[id]?.more || !first || olderLoading.has(id) || !chats[id].ready) return;
+  if (!chats[id]?.more || !first || olderLoading.has(id) || rereads.has(id) || !chats[id].ready) return;
   olderLoading.add(id);
   return loadPage(id, first.id, keepView).finally(() => olderLoading.delete(id));
 }
@@ -262,6 +270,15 @@ export async function unqueue(sessionId: string, messageId: string) {
   const removed = await request("sessionDequeue", { sessionID: sessionId, messageID: messageId }).then(() => true, showFailure);
   return removed ? prompt : undefined;
 }
+
+/** Gives up a message still on its way to the server; resolves once its sending has ended either way. */
+export async function cancelSending(id: string) {
+  const current = sending.get(id);
+  current?.controller.abort();
+  await current?.done.catch(() => {});
+}
+
+export const isEmpty = (id: string) => !chats[id]?.messages.length && !queues[id]?.length && !sending.has(id);
 
 export function abort(id: string) {
   sending.get(id)?.controller.abort();
@@ -389,7 +406,8 @@ onServerEvent(event => {
   if (changed) versions.set(changed, (versions.get(changed) ?? 0) + 1);
   switch (event.type) {
     case "sessionUpdated":
-      setSessions(event.session.id, event.session);
+      // Поле, которого у сессии больше нет, уходит и здесь
+      setSessions(event.session.id, reconcile(event.session));
       if (chats[event.session.id]) setChat(event.session.id, { title: event.session.title });
       break;
     case "sessionDeleted":
@@ -408,6 +426,10 @@ onServerEvent(event => {
       if (chats[id]) putMessage(id, messageInfo(event.message));
       break;
     }
+    case "sessionHistory":
+      versions.set(event.sessionID, (versions.get(event.sessionID) ?? 0) + 1);
+      if (loaded.has(event.sessionID)) reread(event.sessionID);
+      break;
     case "sessionWarning":
       if (sessions[event.sessionID]) showFailure(sessions[event.sessionID].title + " · " + event.message);
       break;

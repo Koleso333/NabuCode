@@ -182,6 +182,15 @@ impl Waits {
         Some(state)
     }
 
+    /// Cancels the waits set within `age`, without a notice.
+    pub fn stop_since(&mut self, age: Duration) {
+        let now = Local::now();
+        let ids: Vec<String> = self.list.iter().filter(|w| until(now, w.set) <= age).map(|w| w.id.clone()).collect();
+        for id in ids {
+            self.stop(&id);
+        }
+    }
+
     /// Writes the waits the model has not heard the end of; no such waits, no file.
     fn save(&self) {
         let Some(file) = &self.file else {

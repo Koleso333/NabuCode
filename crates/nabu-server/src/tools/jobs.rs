@@ -422,6 +422,24 @@ impl Jobs {
         }
     }
 
+    /// Stops the work started within `age`, with no notices of it; returns the sessions of the subagents that were running.
+    pub fn stop_since(&self, age: Duration) -> Vec<String> {
+        self.waits.lock().unwrap().stop_since(age);
+        for job in self.list.lock().unwrap().iter_mut().filter(|job| job.started.elapsed() <= age) {
+            job.stop();
+            job.told = true;
+        }
+        let mut running = Vec::new();
+        for sub in self.subs.lock().unwrap().iter_mut().filter(|sub| sub.started.elapsed() <= age) {
+            sub.told = true;
+            if sub.end.is_none() {
+                sub.cancel.cancel();
+                running.push(sub.session.clone());
+            }
+        }
+        running
+    }
+
     /// Whether a task or background subagent ended and the model was not told yet.
     pub fn pending(&self) -> bool {
         if self.wait_fired() {

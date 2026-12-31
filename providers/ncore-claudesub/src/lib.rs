@@ -59,6 +59,7 @@ pub struct ClaudeSub {
     usage_cache: AsyncMutex<quota::Cache<Usage>>,
     profile_cache: AsyncMutex<quota::Cache<Profile>>,
     header_limits: Mutex<Option<HeaderLimits>>,
+    message_limits: Mutex<Option<HeaderLimits>>,
     uuid_tried: AtomicBool,
     fallback_session: String,
 }
@@ -79,6 +80,7 @@ impl ClaudeSub {
             usage_cache: AsyncMutex::default(),
             profile_cache: AsyncMutex::default(),
             header_limits: Mutex::default(),
+            message_limits: Mutex::default(),
             uuid_tried: AtomicBool::new(false),
             fallback_session: identity::session_uuid(&api::random_id()),
         }
@@ -97,6 +99,11 @@ impl ClaudeSub {
     /// No request is made. Monitor endpoint errors never block inference.
     pub fn last_limits(&self) -> Option<HeaderLimits> {
         self.header_limits.lock().unwrap().clone()
+    }
+
+    /// Only fields actually reported on the last Messages response.
+    pub fn message_limits(&self) -> Option<HeaderLimits> {
+        self.message_limits.lock().unwrap().clone()
     }
 
     async fn token(&self, sender: Sender<'_>, rejected: Option<&str>) -> Result<Credentials, Error> {
@@ -167,7 +174,10 @@ impl ClaudeSub {
         Ok(creds)
     }
 
-    fn observe_limits(&self, response: &HttpResponse) {
+    fn observe_limits(&self, messages: bool, response: &HttpResponse) {
+        if messages {
+            *self.message_limits.lock().unwrap() = HeaderLimits::parse(&response.headers, None);
+        }
         let mut limits = self.header_limits.lock().unwrap();
         *limits = HeaderLimits::parse(&response.headers, limits.take());
     }
@@ -177,8 +187,9 @@ impl ClaudeSub {
         let session = take_session(&mut req).unwrap_or_else(|| self.fallback_session.clone());
         let creds = self.token(Sender::Next(next), None).await?;
         authenticate(&mut req, &creds, &session)?;
+        let messages = req.url.split('?').next().is_some_and(|path| path.ends_with("/v1/messages"));
         let resp = next.run(req.clone()).await?;
-        self.observe_limits(&resp);
+        self.observe_limits(messages, &resp);
         if resp.status != 401 {
             return Ok(resp);
         }
@@ -187,7 +198,7 @@ impl ClaudeSub {
         let fresh = self.token(Sender::Next(next), Some(&creds.access_token)).await?;
         authenticate(&mut req, &fresh, &session)?;
         let resp = next.run(req).await?;
-        self.observe_limits(&resp);
+        self.observe_limits(messages, &resp);
         Ok(resp)
     }
 
@@ -220,10 +231,12 @@ impl ClaudeSub {
         path: &str,
         cache: &AsyncMutex<quota::Cache<T>>,
         ttl: Duration,
+        max_age: Duration,
     ) -> Result<Snapshot<T>, Error> {
         // The guard also coalesces concurrent polls. No std::sync lock is held over I/O.
         let mut cache = cache.lock().await;
-        if let Some(value) = cache.current() {
+        if let Some(value) = cache.current()
+            && value.as_ref().map_or(true, |s| s.stale || s.fetched_at.elapsed().unwrap_or_default() <= max_age) {
             return value;
         }
         let result = match self.authorized_get(transport, path).await {
@@ -236,11 +249,16 @@ impl ClaudeSub {
 
     /// Five-hour, weekly, scoped and extra-usage limits. Does not generate model tokens.
     pub async fn usage(&self, transport: &dyn Transport) -> Result<Snapshot<Usage>, Error> {
+        self.usage_with_max_age(transport, self.config.usage_ttl).await
+    }
+
+    pub async fn usage_with_max_age(&self, transport: &dyn Transport, max_age: Duration) -> Result<Snapshot<Usage>, Error> {
         self.monitor(
             transport,
             "/api/oauth/usage",
             &self.usage_cache,
             self.config.usage_ttl,
+            max_age,
         )
         .await
     }
@@ -251,6 +269,7 @@ impl ClaudeSub {
             transport,
             "/api/oauth/profile",
             &self.profile_cache,
+            self.config.profile_ttl,
             self.config.profile_ttl,
         )
         .await

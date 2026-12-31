@@ -19,6 +19,7 @@ import { showFailure } from "./errors";
 import { Choice, FilterField, TextRow, ToggleRow } from "./settings-parts";
 import { ModelsPage, ProvidersPage } from "./settings-providers";
 import { SkillsPage } from "./settings-skills";
+import { MemoryPage } from "./settings-memory";
 import { ProxyPage } from "./settings-proxy";
 import { shells } from "./terminals";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -34,6 +35,7 @@ export function SettingsPanel(props: { tab: SettingsTab; directory: string }) {
     <Show when={props.tab === "shortcuts"}><ShortcutsPage /></Show>
     <Show when={props.tab === "compaction"}><CompactionPage /></Show>
     <Show when={props.tab === "skills"}><SkillsPage directory={props.directory} /></Show>
+    <Show when={props.tab === "memory"}><MemoryPage /></Show>
     <Show when={props.tab === "browser"}><BrowserPage /></Show>
     <Show when={props.tab === "providers"}><ProvidersPage /></Show>
     <Show when={props.tab === "models"}><ModelsPage /></Show>

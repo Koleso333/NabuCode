@@ -51,7 +51,7 @@ function lastText(messages: MessageWithParts[]) {
 
 async function turnEnded(sessionId: string) {
   const session = sessions[sessionId] ?? await request("sessionGet", { sessionID: sessionId }).catch(() => undefined);
-  if (!session || session.parentID) return;
+  if (!session || session.parentID || session.temporary) return;
   const page = await request("sessionPage", { sessionID: sessionId, limit: 5 }).catch(() => undefined);
   const last = page?.messages.at(-1)?.info;
   const error = last?.role === "assistant" ? last.error : undefined;
@@ -65,7 +65,7 @@ async function turnEnded(sessionId: string) {
 async function questionAsked(question: QuestionRequest) {
   let session = sessions[question.sessionID] ?? await request("sessionGet", { sessionID: question.sessionID }).catch(() => undefined);
   while (session?.parentID) session = sessions[session.parentID] ?? await request("sessionGet", { sessionID: session.parentID }).catch(() => undefined);
-  if (!session) return;
+  if (!session || session.temporary) return;
   alert("questions", session.title || "NabuCode", excerpt(question.questions[0]?.question ?? ""), session.id);
 }
 

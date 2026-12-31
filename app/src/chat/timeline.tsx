@@ -14,7 +14,7 @@ import { TurnView, type Turn } from "./turn";
 const views = new Map<string, { turn: string; offset: number } | null>();
 const turnHeights = new Map<string, number>();
 
-export function Timeline(props: { chatId: string; onOpen: (chatId: string) => void; onBack: () => void }) {
+export function Timeline(props: { chatId: string; onOpen: (chatId: string) => void; onBack: () => void; onRollback?: (messageId: string) => void }) {
   const chat = () => chats[props.chatId];
   const turns = createMemo(() => {
     const list: Turn[] = [];
@@ -243,7 +243,7 @@ export function Timeline(props: { chatId: string; onOpen: (chatId: string) => vo
      >
       <div ref={content} class="chat-column">
         <Show when={chat()}>{current => <For each={keys()}>{(key, index) =>
-          <TurnView chat={current()} turn={() => byKey().get(key)} last={index() === keys().length - 1} recovered={index() < lastAnswered()} fresh={isFresh(key)} height={turnHeights.get(key)} watch={watchTurn} onOpen={props.onOpen} />}</For>}</Show>
+          <TurnView chat={current()} turn={() => byKey().get(key)} last={index() === keys().length - 1} recovered={index() < lastAnswered()} fresh={isFresh(key)} height={turnHeights.get(key)} watch={watchTurn} onOpen={props.onOpen} onRollback={props.onRollback} />}</For>}</Show>
       </div>
     </div>
   </>;

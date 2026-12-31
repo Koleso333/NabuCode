@@ -30,6 +30,8 @@ const defaults = {
   compaction: { auto: true, threshold: 75, custom: false, model: "", effort: "" },
   // Where the agent takes skills from; the earlier source wins a name
   skills: { nabucode: { project: true, global: true }, claude: { project: true, global: true, synced: false }, codex: { project: false, global: false } },
+  // Whose notes from earlier sessions the agent sees
+  memory: { nabucode: { project: true, global: true }, claude: { project: true }, codex: { global: false } },
   // Files of the skills turned off one by one
   disabledSkills: [] as string[],
 };

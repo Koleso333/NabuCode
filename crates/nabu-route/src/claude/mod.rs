@@ -1,4 +1,5 @@
 mod check;
+mod messages;
 mod store;
 
 use std::collections::{HashMap, HashSet};

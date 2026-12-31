@@ -50,6 +50,34 @@ export function mergeDraft(key: string, pieces: Piece[], files: Attachment[], ed
   write(key, { pieces: prepend(pieces, saved?.pieces ?? []), files: [...added, ...saved?.files ?? []], editedId: editedId ?? saved?.editedId });
 }
 
+// What the draft of a chat was before a rollback put a message in front of it, and what it became
+const rolled = new Map<string, { print: string; before?: Draft }>();
+const printOf = (draft?: Draft) => JSON.stringify([draft?.pieces, draft?.files.map(file => file.id)]);
+
+/** Takes the rolled back message out of the draft again, unless it was changed since. */
+export function dropRolled(key: string) {
+  const known = rolled.get(key);
+  rolled.delete(key);
+  if (known && printOf(draftOf(key)) === known.print) write(key, known.before ?? { pieces: [], files: [] });
+}
+
+/** Puts a rolled back message in front of the draft, in place of the one rolled back before. */
+export function rollDraft(key: string, pieces: Piece[], files: Attachment[]) {
+  dropRolled(key);
+  const before = draftOf(key);
+  mergeDraft(key, pieces, files);
+  rolled.set(key, { print: printOf(draftOf(key)), before });
+}
+
+/** Puts one chat's draft in front of another's. */
+export function moveDraft(from: string, to: string) {
+  const moved = draftOf(from);
+  if (!moved) return;
+  const kept = draftOf(to);
+  write(to, { pieces: prepend(moved.pieces, kept?.pieces ?? []), files: [...moved.files, ...kept?.files ?? []] });
+  localStorage.removeItem(storageKey + from);
+}
+
 export function watchDraft(key: () => string, restore: () => void) {
   const change = (event: StorageEvent) => { if (event.key === storageKey + key()) restore(); };
   window.addEventListener("storage", change);

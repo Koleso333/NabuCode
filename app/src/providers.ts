@@ -14,18 +14,11 @@ const loginListeners = new Set<(provider: string, message: string) => void>();
 // Until the server has checked its providers, quotas are not final and are not shown
 const [ready, setReady] = createSignal(false);
 export const providersReady = ready;
-const waiting = new Set<() => void>();
-
-/** Resolves once the server has checked its providers. */
-export const providersLoaded = () => ready() ? Promise.resolve() : new Promise<void>(resolve => void waiting.add(resolve));
 
 export function setProvidersReady(value: boolean) {
   if (ready() === value) return;
   setReady(value);
-  if (!value) return;
-  watched.forEach(id => void refresh(id));
-  waiting.forEach(resolve => resolve());
-  waiting.clear();
+  if (value) watched.forEach(id => void refresh(id));
 }
 
 // Entries keep their identity across reloads, so rows are not rebuilt

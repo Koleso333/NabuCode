@@ -39,16 +39,19 @@ impl Marked {
     }
 }
 
+/// A source has one place in the order.
+pub(super) fn unrepeated(sources: &[SkillSource]) -> Result<(), String> {
+    let repeated = sources.iter().enumerate().any(|(i, s)| sources[..i].iter().any(|o| (o.harness, o.scope) == (s.harness, s.scope)));
+    if repeated { Err("a source is listed twice".into()) } else { Ok(()) }
+}
+
 impl Sessions {
     pub fn skill_sources(&self) -> Vec<SkillSource> {
         self.state.lock().unwrap().skill_sources.clone()
     }
 
     pub fn set_skill_sources(&self, sources: Vec<SkillSource>) -> Result<(), String> {
-        let repeated = sources.iter().enumerate().any(|(i, s)| sources[..i].iter().any(|o| (o.harness, o.scope) == (s.harness, s.scope)));
-        if repeated {
-            return Err("a skill source is listed twice".into());
-        }
+        unrepeated(&sources)?;
         self.state.lock().unwrap().skill_sources = sources;
         Ok(())
     }

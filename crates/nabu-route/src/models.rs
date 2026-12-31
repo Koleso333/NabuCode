@@ -34,7 +34,7 @@ pub struct Models {
     /// When each provider's quota was last asked for.
     pub(crate) quota_asked: Mutex<HashMap<String, Instant>>,
     /// Providers whose first check after startup has not finished.
-    pub(crate) loading: Mutex<HashSet<&'static str>>,
+    pub(crate) loading: tokio::sync::watch::Sender<HashSet<&'static str>>,
     /// Checks started by turning a provider on; turning it off stops them.
     pub(crate) first_checks: Mutex<HashMap<&'static str, tokio::task::AbortHandle>>,
 }
@@ -66,6 +66,15 @@ impl Models {
             Ok(())
         } else {
             Err(format!("Provider {} is disabled", model.provider_id))
+        }
+    }
+
+    /// Waits while the provider's first check has not reached `model` yet: a request before that finds no account.
+    pub async fn wait_checked(&self, model: &ModelRef) {
+        let mut loading = self.loading.subscribe();
+        while loading.borrow_and_update().contains(model.provider_id.as_str()) && self.limits(model).is_none() {
+            // An account checked before the others is noticed by the timer
+            let _ = tokio::time::timeout(Duration::from_millis(250), loading.changed()).await;
         }
     }
 

@@ -1,16 +1,15 @@
 import { createResource, createSignal, For, Show } from "solid-js";
-import type { SkillHarness, SkillInfo, SkillScope, SkillSource } from "@nabu/protocol";
+import type { SkillHarness, SkillInfo } from "@nabu/protocol";
 import { tr } from "./i18n";
 import { demoMode } from "./chat/actions";
 import { demoSkills } from "./data";
 import { preferences, setPreference } from "./preferences";
 import { onConnected, request } from "./server";
 import { panelMode } from "./panel";
-import { FilterField, ToggleRow } from "./settings-parts";
+import { FilterField } from "./settings-parts";
+import { SourceCards, sourcesOf, type Place } from "./settings-sources";
 import { Card, CardNote, CardRow, Icon, Page, Tag, Toggle } from "./ui";
 import "./settings.css";
-
-type Place = { harness: SkillHarness; scope: SkillScope; folders: string };
 
 // In the order the server searches them
 const places: Place[] = [
@@ -23,13 +22,8 @@ const places: Place[] = [
   { harness: "codex", scope: "global", folders: "~\\.codex\\skills, ~\\.agents\\skills" },
 ];
 
-const harnessNames: Record<SkillHarness, string> = { nabucode: "NabuCode", claude: "Claude Code", codex: "Codex" };
-
-const enabled = (place: Place) => !!(preferences.skills[place.harness] as Partial<Record<SkillScope, boolean>>)[place.scope];
-
 function sendSources() {
-  const sources: SkillSource[] = places.map(place => ({ harness: place.harness, scope: place.scope, enabled: enabled(place) }));
-  return Promise.all([request("setSkillSources", { sources }), request("setDisabledSkills", { paths: [...preferences.disabledSkills] })]);
+  return Promise.all([request("setSkillSources", { sources: sourcesOf(places, preferences.skills) }), request("setDisabledSkills", { paths: [...preferences.disabledSkills] })]);
 }
 
 // The panel leaves the sources to alwaysend
@@ -69,13 +63,8 @@ export function SkillsPage(props: { directory: string }) {
     setPreference("disabledSkills", on ? others : [...others, skill.path]);
     send();
   };
-  const placeRow = (place: Place) => place.scope === "synced"
-    ? <ToggleRow text={text().synced} on={enabled(place)} onChange={on => toggle(place, on)} />
-    : <ToggleRow text={{ title: text().scopes[place.scope], description: place.folders }} on={enabled(place)} onChange={on => toggle(place, on)} />;
   return <Page title={tr().settings.tabs.skills}>
-    <For each={Object.keys(harnessNames) as SkillHarness[]}>{harness => <Card title={harnessNames[harness]}>
-      <For each={places.filter(place => place.harness === harness)}>{placeRow}</For>
-    </Card>}</For>
+    <SourceCards places={places} switches={preferences.skills} text={place => place.scope === "synced" ? text().synced : undefined} onToggle={toggle} />
     <Card title={text().list} search={<FilterField value={filter()} placeholder={text().search} onInput={setFilter} />}>
       <Show when={shown().length} fallback={<CardNote text={filter() ? text().nothing : text().none} />}>
         <For each={shown()}>{skill => <SkillRow skill={skill} onToggle={on => toggleSkill(skill, on)} />}</For>

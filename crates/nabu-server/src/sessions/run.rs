@@ -47,6 +47,13 @@ pub async fn reply(
         let stop = interrupt.guard(test_model::play(&mut turn, interrupt.next_run())).await;
         return turn.end(stop);
     }
+    let target = user.model.convert();
+    while interrupt.guard(nabu_route::or_cancel(&interrupt.next_run(), sessions.models.wait_checked(&target))).await.is_none() {
+        // A message sent during the wait joins the turn, the stop button ends it
+        if !interrupt.take_cut() || !turn.cut() {
+            return turn.end(RunStop::Cancelled);
+        }
+    }
     let mut retries = 0;
     let mut portable_history = false;
     let mut failover_error = None;
@@ -268,6 +275,7 @@ fn request(
         model_id: &user.model.model_id,
         directory: Path::new(directory),
         subagent,
+        memory: &sessions.memory(&user.session_id),
     });
     ir::Request {
         model: user.model.model_id.clone(),
@@ -1045,7 +1053,7 @@ fn finish_of(stop: StopReason) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use nabu_protocol::{Prompt, PromptPart};
     use nabu_route::testing::ErrorKind;
@@ -1182,6 +1190,11 @@ mod tests {
         );
         router.add_test_key().await;
         Sessions::load(root, router.models, events)
+    }
+
+    /// Sessions whose model answers every message with some words.
+    pub(in crate::sessions) async fn answering_sessions(root: &Path, events: broadcast::Sender<Event>) -> Arc<Sessions> {
+        sessions_over(root, Arc::new(CompactMock::default()), events).await
     }
 
     #[tokio::test]
@@ -1511,6 +1524,57 @@ mod tests {
                 Ok(HttpResponse { status: 200, headers: Vec::new(), body: Box::pin(futures_util::stream::once(async move { Ok(body.into()) })) })
             })
         }
+    }
+
+    #[tokio::test]
+    async fn memory_stays_as_first_read_until_a_compaction() {
+        use nabu_protocol::{SkillHarness, SkillScope, SkillSource};
+        let root = std::env::temp_dir().join(format!("nabu-memory-{}", id::ascending("t")));
+        std::fs::create_dir_all(&root).unwrap();
+        let (events, mut received) = broadcast::channel(256);
+        let sessions = sessions_over(&root, Arc::new(CompactMock::default()), events).await;
+        let source = |scope| SkillSource { harness: SkillHarness::Nabucode, scope, enabled: true };
+        assert!(sessions.set_memory_sources(vec![source(SkillScope::Global), source(SkillScope::Global)]).is_err());
+        sessions.set_memory_sources(vec![source(SkillScope::Global)]).unwrap();
+        let note = |text: &str| {
+            std::fs::create_dir_all(root.join("memory/global")).unwrap();
+            std::fs::write(root.join("memory/global/MEMORY.md"), text).unwrap();
+        };
+        note("- [One](one.md) — first");
+
+        let directory = root.to_string_lossy().into_owned();
+        let session = sessions.create(directory.clone(), false, None, None).unwrap();
+        let model = ModelRef { provider_id: "agentrouter".into(), model_id: "gpt-6.1-sol".into(), variant: None, fast: false };
+        let parts = vec![PromptPart::Text { id: id::ascending("prt"), text: "Hi".into() }];
+        let prompt = Prompt { session_id: session.id.clone(), message_id: id::ascending("msg"), agent: "build".into(), model: model.clone(), parts };
+        sessions.prompt(prompt).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !matches!(received.recv().await.unwrap(), Event::SessionStatus { status: SessionStatus::Idle, .. }) {}
+        })
+        .await
+        .unwrap();
+        let system = |sessions: &Sessions| {
+            let history = sessions.messages(&session.id).unwrap();
+            let Message::User(user) = &history[0].info else { panic!("the first message is the person's") };
+            text_of(&request(sessions, &directory, user, false).system)
+        };
+
+        note("- [Two](two.md) — second");
+        assert!(system(&sessions).contains("- [One](one.md)") && !system(&sessions).contains("[Two]"));
+        let reloaded = sessions.store.load_one(&session.id).unwrap();
+        assert!(reloaded.memory.unwrap().contains("[One]"), "a restart keeps the text too");
+        sessions.compact(&session.id, model, "everything", None).await.unwrap();
+        assert!(system(&sessions).contains("- [Two](two.md)") && !system(&sessions).contains("[One]"));
+
+        let without = |temporary, tools: Option<Vec<String>>| {
+            let session = sessions.create(directory.clone(), temporary, tools, None).unwrap();
+            sessions.memory(&session.id).is_empty()
+        };
+        assert!(without(true, None) && without(false, Some(vec!["browser".into()])));
+        assert!(!without(false, Some(vec!["read".into()])));
+        let child = sessions.create_child(&session.id, "look", None).unwrap();
+        assert_eq!(sessions.memory(&child.id), "");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
@@ -1889,6 +1953,48 @@ mod tests {
         let [answer, silent] = history.as_slice() else { panic!("two steps, got {}", history.len()) };
         assert!(matches!(answer.parts.as_slice(), [Part::Reasoning(a), Part::Text(b)] if a.message_id == b.message_id && !a.message_id.is_empty()));
         assert!(matches!(silent.parts.as_slice(), [Part::Reasoning(a)] if a.message_id == silent.info.id()));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_during_the_first_check_waits_for_it() {
+        let root = std::env::temp_dir().join(format!("nabu-unchecked-{}", id::ascending("t")));
+        std::fs::create_dir_all(&root).unwrap();
+        let (events, _received) = broadcast::channel(256);
+        let mock = Arc::new(CutMock::default());
+        drop(sessions_over(&root, mock.clone(), events.clone()).await);
+        // Started again: the key is known, its models are not yet
+        let router = nabu_route::Router::with_transport(&root, Arc::new(HyperTransport::new()), mock.clone(), None, |_| {});
+        let sessions = Sessions::load(&root, router.models.clone(), events);
+        let send = || {
+            let session = sessions.create(root.to_string_lossy().into_owned(), false, None, None).unwrap();
+            let model = ModelRef { provider_id: "agentrouter".into(), model_id: "gpt-6.1-sol".into(), variant: None, fast: false };
+            let parts = vec![PromptPart::Text { id: id::ascending("prt"), text: "Hi".into() }];
+            sessions.prompt(Prompt { session_id: session.id.clone(), message_id: id::ascending("msg"), agent: "build".into(), model, parts }).unwrap();
+            session.id
+        };
+        let replied = async |session: &str| {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while sessions.messages(session).unwrap().len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let Message::Assistant(reply) = sessions.messages(session).unwrap().remove(1).info else { panic!("expected the reply") };
+            reply
+        };
+
+        let (stopped, answered) = (send(), send());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(mock.inputs.lock().unwrap().is_empty());
+        assert!([&stopped, &answered].iter().all(|id| sessions.messages(id).unwrap().len() == 1));
+        sessions.abort(&stopped);
+        assert_eq!(replied(&stopped).await.error.unwrap().name, "MessageAbortedError");
+
+        router.start().await;
+        assert!(replied(&answered).await.error.is_none());
+        assert_eq!(mock.inputs.lock().unwrap().len(), 1);
         std::fs::remove_dir_all(root).ok();
     }
 

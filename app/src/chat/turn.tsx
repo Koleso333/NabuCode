@@ -1,6 +1,6 @@
 import { createMemo, For, Match, onMount, Show, Switch, untrack, type Accessor } from "solid-js";
 import type { SessionCompaction } from "@nabu/protocol";
-import { Arrive, Chevron, FlapFold, Label, Pressable, staggered, wholeWidth } from "../ui";
+import { Arrive, Chevron, FlapFold, IconButton, Label, Pressable, staggered, wholeWidth } from "../ui";
 import { AttachmentTile } from "../attachments";
 import { tr } from "../i18n";
 import { markText, piecesOf } from "../marks";
@@ -56,14 +56,15 @@ function CompactionDivider(props: { record: SessionCompaction }) {
   return <Divider text={props.record.stopped ? tr().chat.compactionStopped : tr().chat.compacted(saved(), tokenCount(props.record.tokensBefore))} />;
 }
 
-function UserMessage(props: { message: Message; still: boolean }) {
+function UserMessage(props: { message: Message; still: boolean; onRollback?: () => void }) {
   // A message from the demo or still on its way has only its text
   const pieces = createMemo(() => props.message.parts.some(part => part.type === "mark") ? piecesOf(props.message.parts) : [props.message.text ?? ""]);
   return <Arrive side="right" still={props.still} class="user-message">
     <Show when={props.message.attachments?.length}><div class="user-files"><For each={props.message.attachments}>{file => <AttachmentTile file={file} />}</For></div></Show>
     <Show when={props.message.text}><div ref={wholeWidth} class="user-text"><For each={pieces()}>{piece =>
       typeof piece === "string" ? piece : <span class="mark">{markText(piece)}</span>}</For></div></Show>
-    <div class="chat-meta"><span>{timeOf(props.message.created)}</span><CopyButton text={() => props.message.text ?? ""} label={tr().chat.copyMessage} /></div>
+    <div class="chat-meta"><span>{timeOf(props.message.created)}</span><CopyButton text={() => props.message.text ?? ""} label={tr().chat.copyMessage} />
+      <Show when={props.onRollback}><IconButton size="small" icon="grid/undo" label={tr().rollback.to} onClick={props.onRollback} /></Show></div>
   </Arrive>;
 }
 
@@ -107,7 +108,7 @@ function WorkedLine(props: { id: string; shown: boolean; time: string }) {
   </Pressable></div></FlapFold>;
 }
 
-type TurnProps = { chat: Chat; turn: Accessor<Turn | undefined>; last: boolean; recovered: boolean; /** Ход начат сейчас, а не загружен из истории */ fresh: boolean; height?: number; watch: (turn: HTMLElement) => void; onOpen: (chatId: string) => void };
+type TurnProps = { chat: Chat; turn: Accessor<Turn | undefined>; last: boolean; recovered: boolean; /** Ход начат сейчас, а не загружен из истории */ fresh: boolean; height?: number; watch: (turn: HTMLElement) => void; onOpen: (chatId: string) => void; /** Нет, пока откатывать нельзя */ onRollback?: (messageId: string) => void };
 
 export function TurnView(props: TurnProps) {
   const turn = () => props.turn()!;
@@ -115,6 +116,8 @@ export function TurnView(props: TurnProps) {
   // Ответ уже дан, а чат занят другим: сжатием контекста по просьбе
   const over = () => { const last = turn().assistants.at(-1); return !!last?.completed && !last.error && items().at(-1)?.part.type === "text"; };
   const working = () => busy() && !over();
+  // Ход по уведомлению сервера начат не человеком: возвращать в поле нечего
+  const canRollBack = () => !!props.onRollback && !props.chat.busy && !turn().user.pending && !!(turn().user.text || turn().user.attachments?.length);
   const fresh = untrack(() => props.fresh);
   // Что нарисовано вместе с ходом или после его конца, появляется без анимации
   let mounted = false;
@@ -185,7 +188,7 @@ export function TurnView(props: TurnProps) {
   // Read again when the turn settles, so it takes the height it had as the last one
   return <div ref={props.watch} class="turn" classList={{ settled: !props.last }} data-turn={turn().user.id}
     style={!props.last && props.height ? { "contain-intrinsic-size": `auto ${props.height}px` } : undefined}>
-    <UserMessage message={turn().user} still={!fresh} />
+    <UserMessage message={turn().user} still={!fresh} onRollback={canRollBack() ? () => props.onRollback!(turn().user.id) : undefined} />
     <WorkedLine id={workedKey()} shown={folded()} time={duration(turn())} />
     <div class="turn-reply"><For each={shown()}>{key => {
       const still = isStill();

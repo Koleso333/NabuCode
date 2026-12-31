@@ -530,7 +530,7 @@ impl Router {
                 accounts: accounts.len(),
                 enabled: self.models.switches.enabled(id),
                 failed: all_failed(&accounts),
-                loading: self.models.loading.lock().unwrap().contains(id),
+                loading: self.models.loading.borrow().contains(id),
             }
         });
         let custom = self.models.custom.catalog().into_iter().map(|provider| ProviderEntry {
@@ -593,12 +593,12 @@ impl Router {
 
     /// The provider loads until this check ends or is stopped.
     fn first_check(&self, id: &'static str, handle: Handle) -> tokio::task::JoinHandle<()> {
-        self.models.loading.lock().unwrap().insert(id);
+        self.models.loading.send_modify(|ids| { ids.insert(id); });
         let (models, events, pause) = (self.models.clone(), self.events.clone(), self.pause.clone());
         let task = tokio::spawn(async move {
             pause.run(handle.check_all(), true).await;
             models.first_checks.lock().unwrap().remove(id);
-            if models.loading.lock().unwrap().remove(id) {
+            if models.loading.send_if_modified(|ids| ids.remove(id)) {
                 let _ = events.send(Event::ProviderUpdated { provider: id.into() });
             }
         });
@@ -610,7 +610,7 @@ impl Router {
     fn stop_first_check(&self, provider: &str) {
         let Some(task) = self.models.first_checks.lock().unwrap().remove(provider) else { return };
         task.abort();
-        self.models.loading.lock().unwrap().remove(provider);
+        self.models.loading.send_if_modified(|ids| ids.remove(provider));
     }
 
     pub fn check_account(&self, provider: &str, email: &str, id: Option<&str>) -> Result<(), String> {

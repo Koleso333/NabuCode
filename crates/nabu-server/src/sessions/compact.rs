@@ -20,7 +20,7 @@ use crate::skills;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Checkpoint {
-    through: String,
+    pub(super) through: String,
     summary: String,
     #[serde(default)]
     users: Vec<String>,
@@ -220,11 +220,14 @@ impl Sessions {
             tokens_after,
             stopped: false,
         });
-        updated.compact = Some(checkpoint);
+        updated.older.extend(updated.compact.replace(checkpoint));
+        updated.memory = None;
         self.store
             .save_checked(&mut updated)
             .map_err(|e| format!("Could not save compacted context: {e}"))?;
         doc.compact = updated.compact;
+        doc.older = updated.older;
+        doc.memory = updated.memory;
         doc.session = updated.session;
         self.emit(Event::SessionUpdated {
             session: doc.session.clone(),

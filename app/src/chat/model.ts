@@ -114,6 +114,13 @@ export function putMessages(chatId: string, messages: Message[]) {
   }));
 }
 
+/** The messages as the server has them now: the ones it no longer has leave, those still being sent stay. */
+export function replaceMessages(chatId: string, messages: Message[]) {
+  const ids = new Set(messages.map(message => message.id));
+  setChats(chatId, "messages", list => list.filter(item => item.pending || ids.has(item.id)));
+  putMessages(chatId, messages);
+}
+
 export function removeMessage(chatId: string, messageId: string) {
   setChats(chatId, "messages", list => list.filter(item => item.id !== messageId));
 }
@@ -137,5 +144,10 @@ export function appendPartText(chatId: string, messageId: string, partId: string
 export function setChat(chatId: string, patch: Partial<Chat>) {
   setChats(chatId, patch);
 }
+
+const isBlank = (part: Part) => part.type === "retry" || (part.type === "text" || part.type === "reasoning") && !part.text;
+/** The chat has only its first message, and the model has written nothing to it yet. */
+export const unanswered = (messages: Message[]) => messages.filter(message => message.role === "user").length < 2
+  && messages.every(message => message.role === "user" || message.parts.every(isBlank));
 
 export const isRunning = (part: Part) => part.type === "tool" && (part.state.status === "pending" || part.state.status === "running");

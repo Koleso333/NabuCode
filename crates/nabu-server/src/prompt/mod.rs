@@ -21,6 +21,8 @@ pub struct Context<'a> {
     pub directory: &'a Path,
     /// Started by another agent with the `agent` tool.
     pub subagent: bool,
+    /// Notes from earlier sessions; empty when the session has none.
+    pub memory: &'a str,
 }
 
 /// System blocks: stable text first, the per-request environment last so the cached prefix survives.
@@ -36,6 +38,10 @@ pub fn system(context: &Context) -> Vec<Block> {
         stable.push_str(&files);
         stable.push_str("\n\n");
         stable.push_str(AUTHORITY);
+    }
+    if !context.memory.is_empty() {
+        stable.push_str("\n\n");
+        stable.push_str(context.memory);
     }
     vec![Block::text(stable), Block::text(env(context))]
 }
@@ -93,7 +99,8 @@ fn env(context: &Context) -> String {
         format!("Platform: {}", platform()),
         format!("Date: {}", chrono::Local::now().format("%Y-%m-%d")),
     ];
-    format!("<env>\n{}\n</env>", lines.join("\n"))
+    // Some providers glue the blocks together as they are
+    format!("\n\n<env>\n{}\n</env>", lines.join("\n"))
 }
 
 fn platform() -> &'static str {

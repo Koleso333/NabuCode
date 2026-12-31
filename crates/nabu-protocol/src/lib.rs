@@ -237,6 +237,8 @@ pub enum Request {
     /// Where skills are looked for; the order says whose skill wins when names repeat.
     SkillSources,
     SetSkillSources { sources: Vec<SkillSource> },
+    /// Where the notes of earlier sessions are kept, in the order the model sees them; for new chats and after a compaction.
+    SetMemorySources { sources: Vec<SkillSource> },
     /// Skills the agent doesn't get, by their file; another skill of the same name takes their place.
     SetDisabledSkills { paths: Vec<String> },
     /// Commands the server runs from a message's command mark.
@@ -257,6 +259,27 @@ pub enum Request {
         session_id: String,
         #[serde(rename = "messageID")]
         message_id: String,
+    },
+    /// The files a rollback to the person's message would restore.
+    SessionRollbackFiles {
+        #[serde(rename = "sessionID")]
+        session_id: String,
+        #[serde(rename = "messageID")]
+        message_id: String,
+    },
+    /// Takes the person's message and all after it out of the chat; answers with the message.
+    SessionRollback {
+        #[serde(rename = "sessionID")]
+        session_id: String,
+        #[serde(rename = "messageID")]
+        message_id: String,
+        /// Restore the files the agent changed since, too.
+        files: bool,
+    },
+    /// Brings back what rollbacks took since the last message; answers with the files changed since, which stay as they are.
+    SessionRestore {
+        #[serde(rename = "sessionID")]
+        session_id: String,
     },
     SetCompaction(CompactionSettings),
     SessionCompact {
@@ -429,6 +452,9 @@ pub enum Reply {
     Page(MessagePage),
     Queue(Vec<Prompt>),
     Accepted(bool),
+    RolledFiles(Vec<RolledFile>),
+    RolledMessage(MessageWithParts),
+    KeptFiles(Vec<String>),
     Questions(Vec<QuestionRequest>),
     Shells(Vec<Shell>),
     Terminal(TerminalInfo),
@@ -601,6 +627,12 @@ pub enum Event {
         status: SessionStatus,
     },
     MessageUpdated { directory: String, message: Message },
+    /// Messages left the session or came back to it: read them again.
+    SessionHistory {
+        directory: String,
+        #[serde(rename = "sessionID")]
+        session_id: String,
+    },
     SessionWarning {
         #[serde(rename = "sessionID")]
         session_id: String,
@@ -750,7 +782,7 @@ pub enum UsageUnit {
     Usd,
 }
 
-/// The tool whose skill folders a source reads.
+/// The tool whose folders of skills or notes a source reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SkillHarness {
@@ -1064,6 +1096,33 @@ pub struct Session {
     /// Never saved; ends when the connection that made it closes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary: bool,
+    /// Rolled back and can be restored until the next message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone: Option<SessionUndone>,
+}
+
+/// What rollbacks took: messages of the person and restored files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionUndone {
+    pub messages: usize,
+    pub files: usize,
+}
+
+/// A file the agent changed after the message a chat rolls back to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RolledFile {
+    pub file_path: String,
+    pub relative_path: String,
+    /// `add` for a file the agent made: a rollback deletes it. Otherwise `update`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub patch: String,
+    pub additions: usize,
+    pub deletions: usize,
+    /// Changed by someone else in the same place since: a rollback leaves it as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

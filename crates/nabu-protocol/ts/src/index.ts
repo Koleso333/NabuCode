@@ -114,6 +114,21 @@ export type Session = {
   noProject?: boolean
   /** Never saved; ends when the connection that made it closes. */
   temporary?: boolean
+  /** Rolled back and can be restored until the next message: messages of the person and restored files. */
+  undone?: { messages: number; files: number }
+}
+
+/** A file the agent changed after the message a chat rolls back to. */
+export type RolledFile = {
+  filePath: string
+  relativePath: string
+  /** `add`: the agent made it, a rollback deletes it. */
+  type: "add" | "update"
+  patch: string
+  additions: number
+  deletions: number
+  /** Changed by someone else in the same place since: a rollback leaves it as it is. */
+  kept?: boolean
 }
 
 export type SessionCompaction = {
@@ -482,11 +497,19 @@ export type Requests = {
   sessionQueue: { params: { sessionID: string }; result: Prompt[] }
   sessionAccepted: { params: { sessionID: string; messageID: string }; result: boolean }
   sessionDequeue: { params: { sessionID: string; messageID: string }; result: Done }
+  /** The files a rollback to the person's message would restore. */
+  sessionRollbackFiles: { params: { sessionID: string; messageID: string }; result: RolledFile[] }
+  /** Takes the person's message and all after it out of the chat, with `files` also the agent's file changes; answers with the message. */
+  sessionRollback: { params: { sessionID: string; messageID: string; files: boolean }; result: MessageWithParts }
+  /** Brings back what rollbacks took since the last message; answers with the files changed since, which stay as they are. */
+  sessionRestore: { params: { sessionID: string }; result: string[] }
   setCompaction: { params: CompactionSettings; result: Done }
   sessionCompact: { params: { sessionID: string; model: ModelRef; focus?: string }; result: Done }
   skills: { params: { directory: string }; result: SkillInfo[] }
   skillSources: { params: undefined; result: SkillSource[] }
   setSkillSources: { params: { sources: SkillSource[] }; result: Done }
+  /** Where the notes of earlier sessions are kept, in the order the model sees them; for new chats and after a compaction. */
+  setMemorySources: { params: { sources: SkillSource[] }; result: Done }
   setDisabledSkills: { params: { paths: string[] }; result: Done }
   commands: { params: undefined; result: CommandInfo[] }
   sessionAbort: { params: { sessionID: string }; result: Done }
@@ -573,6 +596,8 @@ export type NabuEvent =
   | { type: "sessionDeleted"; session: Session }
   | { type: "sessionStatus"; directory: string; sessionID: string; status: SessionStatus }
   | { type: "messageUpdated"; directory: string; message: Message }
+  /** Messages left the session or came back to it: read them again. */
+  | { type: "sessionHistory"; directory: string; sessionID: string }
   /** The session's queued prompts after one was added, removed or delivered. */
   | { type: "sessionWarning"; sessionID: string; message: string }
   | { type: "queueUpdated"; directory: string; sessionID: string; queue: Prompt[] }
@@ -596,6 +621,7 @@ export type SessionEvent = Extract<
       | "sessionDeleted"
       | "sessionStatus"
       | "messageUpdated"
+      | "sessionHistory"
       | "queueUpdated"
       | "partUpdated"
       | "partDelta"

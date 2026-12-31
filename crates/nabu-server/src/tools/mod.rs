@@ -21,7 +21,7 @@ mod agent;
 mod ask;
 pub mod browser;
 mod browse;
-mod changes;
+pub(crate) mod changes;
 mod edit;
 mod fetch;
 mod glob;
@@ -33,6 +33,7 @@ mod read;
 mod search;
 mod shell;
 mod skill;
+pub mod undo;
 mod wait;
 mod waits;
 mod web;
@@ -564,7 +565,7 @@ fn walk(root: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 /// A path relative to the working directory when inside it, with forward slashes.
-fn shown(directory: &Path, path: &Path) -> String {
+pub(crate) fn shown(directory: &Path, path: &Path) -> String {
     let text = path
         .strip_prefix(directory)
         .unwrap_or(path)

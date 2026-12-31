@@ -6,6 +6,7 @@ pub mod chrome_host;
 mod files;
 #[cfg(test)]
 mod gemini_tests;
+mod memory;
 mod projects;
 mod proxy;
 mod prompt;
@@ -291,6 +292,11 @@ impl Server {
                 .set_skill_sources(sources)
                 .map(|_| Reply::Done(Done {}))
                 .map_err(failed),
+            Request::SetMemorySources { sources } => self
+                .sessions
+                .set_memory_sources(sources)
+                .map(|_| Reply::Done(Done {}))
+                .map_err(failed),
             Request::SetDisabledSkills { paths } => {
                 self.sessions.set_disabled_skills(paths);
                 Ok(Reply::Done(Done {}))
@@ -318,6 +324,13 @@ impl Server {
                 .dequeue(&session_id, &message_id)
                 .map(|_| Reply::Done(Done {}))
                 .map_err(failed),
+            Request::SessionRollbackFiles { session_id, message_id } => {
+                self.sessions.rollback_files(&session_id, &message_id).map(Reply::RolledFiles).map_err(failed)
+            }
+            Request::SessionRollback { session_id, message_id, files } => {
+                self.sessions.rollback(&session_id, &message_id, files).await.map(Reply::RolledMessage).map_err(failed)
+            }
+            Request::SessionRestore { session_id } => self.sessions.restore(&session_id).map(Reply::KeptFiles).map_err(failed),
             Request::SessionAbort { session_id } => {
                 self.sessions.abort(&session_id);
                 done

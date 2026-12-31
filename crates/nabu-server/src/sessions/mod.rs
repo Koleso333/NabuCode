@@ -5,8 +5,10 @@ pub(crate) use failure::redact;
 pub(crate) mod id;
 mod interrupt;
 mod marks;
+mod memory;
 mod questions;
 mod queue;
+mod rollback;
 mod run;
 mod store;
 mod subagent;
@@ -61,6 +63,8 @@ struct State {
     skill_sources: Vec<nabu_protocol::SkillSource>,
     /// Files of the skills turned off.
     disabled_skills: Vec<String>,
+    /// Where notes of earlier sessions are kept.
+    memory_sources: Vec<nabu_protocol::SkillSource>,
 }
 
 /// Chat sessions: history on disk, replies streamed to clients as events.
@@ -68,6 +72,8 @@ pub struct Sessions {
     store: Store,
     /// Folders of saved sessions without a project.
     chats: std::path::PathBuf,
+    /// NabuCode's own notes from earlier sessions.
+    notes: std::path::PathBuf,
     archive: Archive,
     models: Arc<Models>,
     events: broadcast::Sender<Event>,
@@ -105,6 +111,7 @@ impl Sessions {
         let sessions = Arc::new(Self {
             store,
             chats: data.join("chats"),
+            notes: data.join("memory"),
             archive: Archive::load(data.join("archive")),
             models,
             events,
@@ -113,6 +120,7 @@ impl Sessions {
                 queue,
                 docs,
                 skill_sources: crate::skills::default_sources(),
+                memory_sources: crate::memory::default_sources(),
                 ..State::default()
             }),
         });
@@ -185,6 +193,7 @@ impl Sessions {
             compactions: Vec::new(),
             no_project: false,
             temporary: false,
+            undone: None,
         }
     }
 
@@ -197,6 +206,9 @@ impl Sessions {
             tools,
             chrome,
             compact: None,
+            older: Vec::new(),
+            undone: None,
+            memory: None,
         };
         self.store.save_checked(&mut doc).map_err(|e| e.to_string())?;
         self.state
@@ -595,7 +607,8 @@ impl Sessions {
                 .filter_map(|p| part_of(p, &id, &user.id, &marked))
                 .collect();
             self.store.keep(&id, &mut parts);
-            let notes = jobs.notices();
+            let mut notes = jobs.notices();
+            notes.extend(doc.undone.as_ref().and_then(rollback::Undone::note));
             if !notes.is_empty() {
                 parts.push(note_part(notes.join("\n"), &id, &user.id));
             }
@@ -641,7 +654,8 @@ impl Sessions {
             if state.running.contains_key(id) {
                 return;
             }
-            let Some(doc) = state.docs.get(id) else {
+            // Rolled back, the chat waits for the person: a turn of its own would end the chance to restore it
+            let Some(doc) = state.docs.get(id).filter(|doc| doc.undone.is_none()) else {
                 return;
             };
             // A subagent hears of its tasks when its agent continues it; a wait of its own wakes it
@@ -722,11 +736,14 @@ impl Sessions {
             info: Message::User(user.clone()),
             parts: parts.to_vec(),
         });
+        let undone = doc.take_undone();
         if let Err(error) = self.store.save_checked(doc) {
+            doc.put_undone(undone);
             doc.session = previous;
             doc.messages.pop();
             return Err(error.to_string());
         }
+        self.forget_undone(state, id, undone);
         state.running.insert(id.clone(), interrupt.clone());
         let session = state.docs[id].session.clone();
         self.emit(Event::SessionUpdated {

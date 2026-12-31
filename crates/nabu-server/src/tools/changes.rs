@@ -57,18 +57,33 @@ impl Before {
                 continue;
             }
             let name = shown(directory, path);
-            let diff = TextDiff::from_lines(old, &after);
-            let count = |tag| diff.iter_all_changes().filter(|c| c.tag() == tag).count();
+            let Diff { patch, additions, deletions } = diff(&name, old, &after);
             files.push(json!({
                 "filePath": path.to_string_lossy().replace('\\', "/"),
                 "relativePath": name,
                 "type": if before.is_some() { "update" } else { "add" },
-                "patch": diff.unified_diff().context_radius(CONTEXT).header(&name, &name).to_string(),
-                "additions": count(ChangeTag::Insert),
-                "deletions": count(ChangeTag::Delete),
+                "patch": patch,
+                "additions": additions,
+                "deletions": deletions,
             }));
         }
         files
+    }
+}
+
+pub struct Diff {
+    pub patch: String,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+pub fn diff(name: &str, old: &str, new: &str) -> Diff {
+    let diff = TextDiff::from_lines(old, new);
+    let count = |tag| diff.iter_all_changes().filter(|c| c.tag() == tag).count();
+    Diff {
+        patch: diff.unified_diff().context_radius(CONTEXT).header(name, name).to_string(),
+        additions: count(ChangeTag::Insert),
+        deletions: count(ChangeTag::Delete),
     }
 }
 

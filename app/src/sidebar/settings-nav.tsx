@@ -4,11 +4,11 @@ import { tr, type Dictionary } from "../i18n";
 import { IconButton, Row, Scroller } from "../ui";
 import "./sidebar.css";
 
-export type SettingsTab = "general" | "personalization" | "shortcuts" | "compaction" | "skills" | "browser" | "providers" | "models" | "proxy";
+export type SettingsTab = "general" | "personalization" | "shortcuts" | "compaction" | "skills" | "memory" | "browser" | "providers" | "models" | "proxy";
 
 const tabs: { group?: keyof Dictionary["settings"]["groups"]; items: { id: SettingsTab; icon: string }[] }[] = [
   { items: [{ id: "general", icon: "sliders" }, { id: "personalization", icon: "brush" }, { id: "shortcuts", icon: "keyboard" }] },
-  { group: "agent", items: [{ id: "compaction", icon: "archive" }, { id: "skills", icon: "bolt" }, { id: "browser", icon: "globe" }] },
+  { group: "agent", items: [{ id: "compaction", icon: "archive" }, { id: "skills", icon: "bolt" }, { id: "memory", icon: "files" }, { id: "browser", icon: "globe" }] },
   { group: "server", items: [{ id: "providers", icon: "plug" }, { id: "models", icon: "models" }, { id: "proxy", icon: "branch" }] },
 ];
 

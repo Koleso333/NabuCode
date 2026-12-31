@@ -37,6 +37,7 @@ pub use callback::PageColors;
 pub use models::{Models, Route};
 pub use execution::*;
 pub use ncore::{AgentHook, CancelToken, Error, LoopEvent, RunStop, Tools, Usage};
+pub use ncore::{InboundRequest, PassthroughBody, PassthroughResponse};
 pub use ncore::core::{ir, ErrorKind, ProviderError};
 pub use ncore::rt::{BoxFuture, boxed};
 pub use ncore::cancel::or_cancel;
@@ -124,7 +125,7 @@ impl Router {
         let router = Self { events, pause: Default::default(), providers_ready: watch::channel(false).0, models };
         let registry = router.registry();
         let loading = [types::ProviderAuth::Account, types::ProviderAuth::Key].map(|auth| registry.enabled_ids(auth));
-        router.models.loading.lock().unwrap().extend(loading.into_iter().flatten());
+        router.models.loading.send_modify(|ids| ids.extend(loading.into_iter().flatten()));
         router
     }
 

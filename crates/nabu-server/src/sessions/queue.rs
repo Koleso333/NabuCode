@@ -6,6 +6,7 @@ use std::sync::Arc;
 use nabu_protocol::{Created, Event, Message, MessageWithParts, Prompt, PromptPart, UserMessage};
 use sha2::{Digest, Sha256};
 
+use super::rollback::Undone;
 use super::{Sessions, State, id, note_part, part_of};
 
 pub(super) fn fingerprint(prompt: &Prompt) -> String {
@@ -167,19 +168,23 @@ impl Sessions {
             agent: prompt.agent,
             model: prompt.model,
         };
-        let note = note.map(|text| note_part(text.into(), &session, &user.id));
-        let mut parts: Vec<_> = note.into_iter().chain(prompt.parts.into_iter().filter_map(|part| part_of(part, &session, &user.id, &marked))).collect();
+        let changed = doc.undone.as_ref().and_then(Undone::note);
+        let notes = note.map(str::to_owned).into_iter().chain(changed).map(|text| note_part(text, &session, &user.id));
+        let mut parts: Vec<_> = notes.chain(prompt.parts.into_iter().filter_map(|part| part_of(part, &session, &user.id, &marked))).collect();
         self.store.keep(&session, &mut parts);
         let at = doc.queue.iter().position(|p| p.message_id == prompt.message_id).ok_or("Missing queued message")?;
         let pending = doc.queue.remove(at);
         doc.messages.push(MessageWithParts { info: Message::User(user.clone()), parts: parts.clone() });
+        let undone = doc.take_undone();
         if let Err(error) = self.store.save_checked(doc) {
+            doc.put_undone(undone);
             doc.messages.pop();
             doc.queue.insert(at, pending);
             return Err(error.to_string());
         }
         let directory = doc.session.directory.clone();
         self.announce_queue(&state, &session);
+        self.forget_undone(&mut state, &session, undone);
         drop(state);
         self.store.link(&session, parts.iter_mut());
         self.emit(Event::MessageUpdated { directory: directory.clone(), message: Message::User(user.clone()) });

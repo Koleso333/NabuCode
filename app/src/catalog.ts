@@ -55,17 +55,31 @@ export function setModelsHidden(list: Model[], hide: boolean) {
   return request("setModelsHidden", { models: list.map(model => ({ providerID: model.provider.id, modelID: model.id })), hidden: hide });
 }
 
+// Providers whose first check still goes on keep the models they had, or the chosen one would jump to another
+let checking = new Set<string>();
+
+function withChecking(providers: ServerProvider[]) {
+  const kept = lastProviders.filter(provider => checking.has(provider.id));
+  const merged = providers.map(provider => {
+    const known = kept.find(item => item.id === provider.id)?.models ?? [];
+    return { ...provider, models: [...provider.models, ...known.filter(model => !provider.models.some(item => item.id === model.id))] };
+  });
+  return [...merged, ...kept.filter(provider => !providers.some(item => item.id === provider.id))];
+}
+
 async function load() {
   const [providers, hiddenModels] = await Promise.all([request("providers"), request("hiddenModels")]).catch(() => []);
   if (!providers || !hiddenModels) return;
+  const entries = await request("providerCatalog").catch(() => []);
+  checking = new Set(entries.filter(entry => entry.loading).map(entry => entry.id));
+  lastProviders = withChecking(providers);
   // The server answers `providers` only once it has checked them all
   setProvidersReady(true);
   setHidden(hiddenOf(hiddenModels));
-  setServerModels(modelsOf(providers));
-  lastProviders = providers;
+  setServerModels(modelsOf(lastProviders));
   saveCache();
 }
 
 onConnected(() => void load());
-onServerEvent(event => { if (event.type === "providersChanged") void load(); });
+onServerEvent(event => { if (event.type === "providersChanged" || event.type === "providerUpdated" && checking.has(event.provider)) void load(); });
 nameModels(ref => serverModels().find(model => model.id === ref.modelID && model.provider.id === ref.providerID)?.name);

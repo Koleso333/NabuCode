@@ -21,12 +21,21 @@ pub struct Doc {
     pub accepted: std::collections::HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact: Option<super::compact::Checkpoint>,
+    /// Checkpoints before the last one, for rolling back to a message they still cover, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub older: Vec<super::compact::Checkpoint>,
+    /// What rollbacks took out, kept until the next message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone: Option<super::rollback::Undone>,
     /// The only tools the session may use; `None` means all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
     /// The extension's id of the Chrome the session works in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chrome: Option<String>,
+    /// What the model is told about its memory, kept so new notes don't change the start of its requests; `None` until needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
 }
 
 pub struct Store {
@@ -148,7 +157,8 @@ impl Store {
                 names.insert(name.to_owned());
             }
         };
-        for part in doc.messages.iter().flat_map(|m| &m.parts) {
+        let undone = doc.undone.iter().flat_map(|undone| &undone.messages);
+        for part in doc.messages.iter().chain(undone).flat_map(|m| &m.parts) {
             match part {
                 Part::File(file) => keep(&file.url),
                 Part::Tool(tool) => if let ToolState::Completed { attachments, .. } = &tool.state {
@@ -364,6 +374,7 @@ mod tests {
                 compactions: Vec::new(),
                 no_project: false,
                 temporary: false,
+                undone: None,
             },
             messages: vec![
                 MessageWithParts {
@@ -399,9 +410,12 @@ mod tests {
                 },
             ],
             compact: None,
+            older: Vec::new(),
+            undone: None,
             queue: Vec::new(),
             accepted: Default::default(),
             chrome: None,
+            memory: None,
             tools: None,
         };
         store.save(&mut doc);

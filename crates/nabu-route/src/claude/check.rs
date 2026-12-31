@@ -150,7 +150,7 @@ pub async fn quota(plugin: &ClaudeSub, net: &HyperTransport) -> Vec<Quota> {
     windows(&usage.value)
 }
 
-fn windows(usage: &Usage) -> Vec<Quota> {
+pub(super) fn windows(usage: &Usage) -> Vec<Quota> {
     [("5h", &usage.five_hour), ("week", &usage.seven_day)]
         .into_iter()
         .filter_map(|(family, window)| {

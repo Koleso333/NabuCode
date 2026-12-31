@@ -27,7 +27,7 @@ impl Models {
         self.core_of(route).generate(&route.endpoint, request, &route.options, cancel).await
     }
 
-    fn core_of<'a>(&'a self, route: &'a Route) -> &'a ncore::Core {
+    pub(crate) fn core_of<'a>(&'a self, route: &'a Route) -> &'a ncore::Core {
         route.core.as_ref().unwrap_or(&self.core)
     }
 

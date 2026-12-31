@@ -14,7 +14,7 @@ import { preferences, setPreference } from "./preferences";
 import { contextUsage, createDemo, demoContextParts, demoUsage, models, type Model, type Project, type Session } from "./data";
 import type { Prompt } from "@nabu/protocol";
 import { barFraction } from "./usage";
-import { providersLoaded, providersReady, usageOf, watchProvider } from "./providers";
+import { providersReady, usageOf, watchProvider } from "./providers";
 import { openProviderPage } from "./settings-providers";
 import { chosenEffort, chosenFast, chosenModel, contextOf, effortFor, keyOf, modelRef, pickEffort, pickFast, pickModel } from "./composer-model";
 import { ChoicePicker, type Choice } from "./pickers/choice";
@@ -29,17 +29,18 @@ import { Press, Ring } from "./controls";
 import { shortcutAction, type ShortcutAction, SettingsPanel } from "./settings";
 import { SettingsNav, type SettingsTab } from "./sidebar/settings-nav";
 import { proxySettings, trafficOff } from "./proxy";
-import { chats, ensureChat, type Attachment } from "./chat/model";
+import { chats, ensureChat, unanswered, type Attachment } from "./chat/model";
 import { AttachmentTray, DropOverlay, pickFiles, readAttachment, restoreAttachment, readPasted, releaseAttachment, watchFileDrops } from "./attachments";
 import { play } from "./chat/engine";
 import { demoMode, directServer, stopChat } from "./chat/actions";
-import { accepted, nextMessageId, archiveSession, busy as serverBusy, createSession, deleteSession, interruptSession, openChat, renameSession, queues, recentCount, send as sendToServer, unqueue, serverPath, sessions as serverSessions, watchDirectories } from "./chat/remote";
+import { accepted, cancelSending, isEmpty, nextMessageId, archiveSession, busy as serverBusy, createSession, deleteSession, interruptSession, openChat, toMessage, renameSession, queues, recentCount, send as sendToServer, unqueue, serverPath, sessions as serverSessions, watchDirectories } from "./chat/remote";
 import { addProject as addServerProject, listBranches, projectsLoaded, removeProject, renameProject, reorderProjects, samePath, serverProjects, switchBranch } from "./projects";
 import type { ScrollbarControl } from "./scrollbar";
 import { isHidden, providerIcon, serverModels } from "./catalog";
 import { history, nextScript } from "./chat/scenarios";
 import { Timeline } from "./chat/timeline";
 import { QuestionDock } from "./chat/question";
+import { RollbackQuestion, UndoneRow, type RollbackAsk } from "./chat/rollback";
 import { LostReply, connectDirectly, onConnected, request, startConnection } from "./server";
 import { ServerBanner } from "./server-banner";
 import { startUpdates, UpdateDialogs } from "./updates";
@@ -52,7 +53,7 @@ import { createPanelShare, edgeInk, panelStyle } from "./panel-motion";
 import { ensureBrowser } from "./browsers";
 import { ComposerField, type FieldControl } from "./composer-field";
 import { hasContent, marksOf, piecesOf, plainText, type Piece } from "./marks";
-import { newChatDraft, draftOf, keepDraft, restoreFiles, finishDraft, holdDraft, mergeDraft, recoverDrafts, watchDraft, withDraft } from "./drafts";
+import { newChatDraft, draftOf, keepDraft, restoreFiles, finishDraft, holdDraft, mergeDraft, moveDraft, recoverDrafts, dropRolled, rollDraft, watchDraft, withDraft } from "./drafts";
 import { DiffView, FilePanel, type FilesTab, type OpenedDiff } from "./file-panel";
 import { loadTerminals, openTerminal, terminalsOf } from "./terminals";
 import "./chat/chat.css";
@@ -113,7 +114,15 @@ function App() {
   const viewedBusy = () => !!viewedChat() && !!chats[viewedChat()!]?.busy;
   const queued = () => session() && !agentChat() ? queues[session()!.id] ?? [] : [];
   // Rows of 28px with 4px between and after them, under a 5px top inset; more than three scroll
-  const queueHeight = () => queued().length ? 5 + Math.min(queued().length, Math.max(1, Math.min(3, Math.floor((roomHeight() - 150) / 32)))) * 32 : 0;
+  const queueHeight = () => {
+    const room = Math.floor((roomHeight() - 150) / 32), asked = rollback();
+    if (asked) return 5 + Math.max(narrow() ? 3 : 2, Math.min(room, 7, asked.files.length + (narrow() ? 2 : 1))) * 32;
+    const rows = queued().length + (undone() ? 1 : 0);
+    return rows && 5 + Math.min(rows, Math.max(1, Math.min(3, room))) * 32;
+  };
+  const narrow = () => workspaceWidth() <= 490;
+  const [rollback, setRollback] = createSignal<RollbackAsk>();
+  const undone = () => session() && !agentChat() && !chatBusy() ? serverSessions[session()!.id]?.undone : undefined;
   // A subagent runs on its parent's model; the composer shows it read-only
   const shownModel = () => {
     if (!historyReady()) return { ...noModel(), name: tr().common.loading };
@@ -462,14 +471,10 @@ function App() {
       setAttachments([]);
       setDraft([]);
     });
-    const ready = () => providersLoaded().then(() => {
-      if (!availableModels().some(item => item.provider.id === ref.providerID && item.id === ref.modelID)) throw new Error(tr().composer.modelGone);
-      return current ?? startSession(key, origin);
-    });
     void withDraft(messageId, async () => {
       let submitted = false;
       try {
-        const target = await ready();
+        const target = current ?? await startSession(key, origin);
         update(target.id);
         await sendToServer(target.id, { pieces, files, model: ref, messageId, submitting: parts => {
           update(target.id, parts);
@@ -480,21 +485,89 @@ function App() {
         files.forEach(releaseAttachment);
         if (!submitted || !(error instanceof LostReply)) {
           const savedKey = finishDraft(messageId, true);
-          if (savedKey) restoreDraft(savedKey);
+          if (savedKey && savedKey !== key && isEmpty(savedKey)) leaveEmptyChat(savedKey);
+          else if (savedKey) restoreDraft(savedKey);
         }
         if (!(error instanceof DOMException && error.name === "AbortError")) showFailure(error);
       }
     }).catch(showFailure);
   }
 
+  /** A chat that never got going: its text goes back to the new chat's composer. */
+  function leaveEmptyChat(id: string) {
+    moveDraft(id, newChatDraft);
+    if (session()?.id === id) newSession();
+    else restoreDraft(newChatDraft);
+    void deleteSession(id).catch(showFailure);
+  }
+
+  async function filesOf(key: string, parts: readonly { type: string }[], files: Attachment[]) {
+    for (const part of parts as Prompt["parts"]) if (part.type === "file") {
+      const url = part.url.startsWith("attachment:") ? "/file?session=" + encodeURIComponent(key) + "&name=" + encodeURIComponent(part.url.slice(11)) : part.url;
+      files.push(await restoreAttachment({ ...part, url }));
+    }
+  }
+
+  const takingBack = new Set<string>();
+  // Stopped before the first token of a new chat, the message is taken back instead of leaving an empty chat
+  function stop() {
+    const id = viewedChat()!;
+    if (demoMode || agentChat() || queued().length || !unanswered(chats[id].messages)) return stopChat(id);
+    if (takingBack.has(id)) return;
+    takingBack.add(id);
+    void takeBack(id).catch(cause => { stopChat(id); showFailure(cause); }).finally(() => takingBack.delete(id));
+  }
+  async function takeBack(id: string) {
+    await cancelSending(id);
+    // A message that didn't reach the server has already brought its text back
+    if (session()?.id !== id) return;
+    const history = await request("sessionMessages", { sessionID: id });
+    const files: Attachment[] = [];
+    try {
+      await filesOf(id, history[0]?.parts ?? [], files);
+      const quiet = history.length > 0 && !queued().length && unanswered(history.map(toMessage)) && unanswered(chats[id].messages);
+      if (session()?.id !== id || !quiet) return stopChat(id);
+      mergeDraft(id, piecesOf(history[0].parts), files);
+      leaveEmptyChat(id);
+    } finally { files.forEach(releaseAttachment); }
+  }
+
+  createEffect(on([viewedChat, viewedBusy], () => setRollback(undefined), { defer: true }));
+  let rollingBack = false;
+  async function rollingOnce(action: () => Promise<unknown>) {
+    if (rollingBack) return;
+    rollingBack = true;
+    await action().catch(showFailure);
+    rollingBack = false;
+  }
+  const askRollback = (messageId: string) => rollingOnce(async () => {
+    const chatId = session()!.id;
+    const files = await request("sessionRollbackFiles", { sessionID: chatId, messageID: messageId });
+    if (!files.some(file => !file.kept)) return rollBack({ chatId, messageId, files }, false);
+    if (viewedChat() === chatId && !viewedBusy()) setRollback({ chatId, messageId, files });
+  });
+  async function rollBack(asked: RollbackAsk, withFiles: boolean) {
+    const taken = await request("sessionRollback", { sessionID: asked.chatId, messageID: asked.messageId, files: withFiles });
+    setRollback(undefined);
+    const files: Attachment[] = [];
+    await filesOf(asked.chatId, taken.parts, files).catch(showFailure);
+    rollDraft(asked.chatId, piecesOf(taken.parts), files);
+    files.forEach(releaseAttachment);
+    restoreDraft(asked.chatId);
+    if (draftKey() === asked.chatId) composerField?.focus();
+  }
+  const restoreRolled = (id: string) => rollingOnce(async () => {
+    const kept = await request("sessionRestore", { sessionID: id });
+    dropRolled(id);
+    restoreDraft(id);
+    if (kept.length) showFailure(tr().rollback.notRestored(kept.join(", ")));
+  });
+
   async function editQueued(prompt: Prompt) {
     const key = prompt.sessionID;
     const files: Attachment[] = [];
     try {
-      for (const part of prompt.parts) if (part.type === "file") {
-        const url = part.url.startsWith("attachment:") ? "/file?session=" + encodeURIComponent(key) + "&name=" + encodeURIComponent(part.url.slice(11)) : part.url;
-        files.push(await restoreAttachment({ ...part, url }));
-      }
+      await filesOf(key, prompt.parts, files);
       const taken = await unqueue(key, prompt.messageID);
       if (!taken) return;
       mergeDraft(key, piecesOf(taken.parts), files, taken.messageID);
@@ -683,6 +756,7 @@ function App() {
     if (event.key === "Escape" && renaming()) { setRenaming(null); event.preventDefault(); }
     else if (event.key === "Escape" && panel()) { closePanel(); event.preventDefault(); }
     else if (event.key === "Escape" && settingsOpen()) { closeSettings(); event.preventDefault(); }
+    else if (event.key === "Escape" && rollback()) { setRollback(undefined); event.preventDefault(); }
     if (event.key === "Tab") document.documentElement.classList.add("keyboard-focus");
   }
   function finishThemeKey() { themeKey = false; }
@@ -819,14 +893,19 @@ function App() {
       <Show when={!settingsOpen()} fallback={<SettingsPanel tab={settingsTab()} directory={activeProject().path} />}>
       <Show when={!session()}><div class="watermark"><Show when={panelMode} fallback={<img src={`${import.meta.env.BASE_URL}watermark.png`} width="312" height="74" alt="" draggable={false} />}>
         <img class="watermark-ring" src={`${import.meta.env.BASE_URL}logo.png`} width="77" height="77" alt="" /></Show></div></Show>
-      <Show when={viewedChat()} keyed>{id => <Timeline chatId={id} onOpen={openAgentChat} onBack={() => setAgentChat(null)} />}</Show>
+      <Show when={viewedChat()} keyed>{id => <Timeline chatId={id} onOpen={openAgentChat} onBack={() => setAgentChat(null)}
+        onRollback={demoMode || agentChat() ? undefined : id => void askRollback(id)} />}</Show>
       <Show when={viewedChat()}><div class="chat-fade" /></Show>
       <Show when={pendingAsk()} keyed>{ask => <div class="question-anchor" style={{ "--room": `${roomHeight()}px` }}><QuestionDock chatId={session()!.id} ask={ask} onHeight={setDockHeight} /></div>}</Show>
       <div class="composer-area" inert={!!pendingAsk() || panelOffline()} classList={{ hidden: !!pendingAsk(), agent: !!agentChat() }}>
       <Show when={attachments().length && !agentChat()}><AttachmentTray files={attachments()} onRemove={removeAttachment}
         problem={attachmentProblem} /></Show>
       <div class="composer panel-frame">
-        <Show when={queued().length}><div class="queue-rows"><For each={queued()}>{prompt =>
+        <Show when={rollback()}>{asked => <RollbackQuestion files={asked().files} narrow={narrow()} onClose={() => setRollback(undefined)}
+          onPick={withFiles => void rollingOnce(() => rollBack(asked(), withFiles))} />}</Show>
+        <Show when={!rollback() && (undone() || queued().length)}><div class="queue-rows">
+          <Show when={undone()}>{taken => <UndoneRow undone={taken()} onRestore={() => void restoreRolled(session()!.id)} />}</Show>
+          <For each={queued()}>{prompt =>
           <div class="queue-row">
             <Icon name="queued" />
             <span class="queue-text">{[plainText(piecesOf(prompt.parts)), ...prompt.parts.map(part => part.type === "file" ? part.filename ?? "" : "")].filter(Boolean).join(" · ")}</span>
@@ -846,7 +925,7 @@ function App() {
         </div>
         <Press label={stopping() ? tr().chat.stop : viewedBusy() ? tr().chat.enqueue : session() ? tr().chat.send : tr().composer.send}
           class={stopping() ? "send-button stopping" : "send-button"}
-          onClick={stopping() ? () => stopChat(viewedChat()!) : canSend() ? send : undefined}>
+          onClick={stopping() ? stop : canSend() ? send : undefined}>
           <span innerHTML={composerIcons.send} /><span innerHTML={composerIcons.stop} />
         </Press>
       </div>
