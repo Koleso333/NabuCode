@@ -1,11 +1,11 @@
 {
-    "version":  "0.1.4-beta.2",
-    "notes":  "- New chat look: steps, tools and answers redesigned, with smooth opening and closing\n- Side panels and the terminal open with a new flap animation; the classic slide can be picked in settings\n- Provider errors show the real reason, with a window for full details\n- When no account can take a request, the error tells why for each account\n- A reply that broke off empty is sent again automatically\n- Chat scrolling no longer jumps when you open or close something\n- The message field grows without jumps or a flashing scrollbar\n- Code highlighting no longer slows down the chat\n- The status timer counts the whole turn without resetting",
-    "pub_date":  "2026-12-23T10:57:34Z",
+    "version":  "0.1.4-nightly.261231",
+    "notes":  "- Roll a chat back to any of your messages, optionally with the file changes the agent made; restore it until you send the next message\n- Memory: chats now see your Claude Code and NabuCode notes, with a new Memory tab in settings\n- A new chat opens right away while its provider is still being checked; stopping before the first reply brings your text back\n- No notifications from temporary chats",
+    "pub_date":  "2026-12-31T07:22:50Z",
     "platforms":  {
                       "windows-x86_64":  {
-                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVG1BM0lhZVFnb25wK1prZVRROGtCeTQvVEg4em9sNFlVbmkyVUhhalh1TktraE5TakFHb2Rja3VEMi9rQVluYUlMS24yZkp6ZHcreXBjM21RcHhQeWpQRUZlUHgzR2dJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDIzNjQwCWZpbGU6bmFidWNvZGUtaW5zdGFsbGVyLmV4ZQl2ZXJzaW9uOjAuMS40LWJldGEuMgpBMFU2Z29LbkR0eEtrTHMyRGhhcnNtdlh2YzZTVlBoWERkajlvam0rQTZiU1BOL2wyMkF5YzNtZGhFNVNKbTgrczR2K0JEdEltcllHdG1Cd3ZVN0dEZz09Cg==",
-                                             "url":  "https://github.com/Koleso333/NabuCode/releases/download/v0.1.4-beta.2/nabucode-installer.exe"
+                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVG1BM0lhZVFnb29rd0tjTkUrSU0wYjEzUGJDc3QzNVhkNEhmWENtb3RwdW5tdlhHNWR0V2l1RUZWTlI1eXY1RnFwWU1la2k4UVk4ZXozUmY0RllxVlQvWnpCcnRTZEFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzAyMDMzCWZpbGU6bmFidWNvZGUtaW5zdGFsbGVyLmV4ZQl2ZXJzaW9uOjAuMS40LW5pZ2h0bHkuMjYxMjMxClhCNlFabXdYTHRiTUhGTm0xbUdUOGRmaE04ZmZ6WjZ0Ui95alpBS0ZiN0JtbnpNNU95N1kzejgrUGpKY1dYNnBmNnFQbGFNUkpFK2VLTTJ1WndEZ0J3PT0K",
+                                             "url":  "https://github.com/Koleso333/NabuCode/releases/download/v0.1.4-nightly.261231/nabucode-installer.exe"
                                          }
                   }
 }
